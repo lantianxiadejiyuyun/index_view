@@ -472,6 +472,11 @@ const MIGRATIONS: Migration[] = [
     name: 'subscription-refresh-history',
     up: `ALTER TABLE subscription_sources ADD COLUMN fetch_history_json TEXT NOT NULL DEFAULT '[]';`,
   },
+  {
+    version: 20,
+    name: 'subscription-website',
+    up: `ALTER TABLE subscription_sources ADD COLUMN website TEXT NOT NULL DEFAULT '';`,
+  },
 ]
 export const DEFAULT_SETTINGS: Record<string, string> = {
   site_title: '我的导航',

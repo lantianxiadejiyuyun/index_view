@@ -152,6 +152,25 @@ async function source(patch = {}, auth = token) {
   assert.equal(response.status, 201, await response.clone().text())
   return (await response.json()).source
 }
+test('website is optional, owned, and kept independently from feed updates', async () => {
+  const created = await source()
+  assert.equal(created.website, '')
+  const path = '/sources/' + created.id
+  const browser = path + '/browser'
+  const post = { method: 'POST', body: { actions: [] } }
+  assert.equal((await request(browser, post)).status, 400)
+  for (const website of ['file:///etc', 'http://example.org', 'https://name:secret@example.org', 'https://example.org:444']) {
+    assert.equal((await request(path, { method: 'PUT', body: { website } })).status, 400)
+  }
+  const website = 'https://example.org/#/login'
+  assert.equal((await request(path, { method: 'PUT', body: { website } })).status, 200)
+  await request(path, { method: 'PUT', body: { enabled: false } })
+  assert.equal((await listing()).sources[0].website, website)
+  assert.equal((await request(browser, { ...post, auth: otherToken })).status, 404)
+  assert.equal((await request(browser, { ...post, auth: null })).status, 401)
+  assert.equal((await request(browser, { ...post, body: {} })).status, 400)
+})
+
 async function profile(ids, patch = {}, auth = token) {
   const response = await request('/profiles', { method: 'POST', body: { name: 'Fixture profile', source_ids: ids, ...patch }, auth })
   assert.equal(response.status, 201, await response.clone().text())
@@ -163,7 +182,7 @@ async function refresh(id, auth = token) {
 async function listing(auth = token) { return (await request('', { auth })).json() }
 
 test('current migration retains durable subscription tables, and creation does not fetch', async () => {
-  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 19)
+  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 20)
   const created = await source()
   assert.equal(created.refresh_interval_minutes, 60)
   assert.equal(created.proxy_count, 0)

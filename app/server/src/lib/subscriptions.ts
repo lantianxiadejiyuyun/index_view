@@ -10,7 +10,7 @@ import { expireSubscriptionRelayJobs, queueSubscriptionRelay, subscriptionRelayS
 export type SubscriptionFormat = 'clash' | 'links' | 'base64'
 type Body = Record<string, unknown>
 type SourceRow = RefreshSource & {
-  name: string; url: string; note: string
+  name: string; url: string; note: string; website: string
   proxy_count: number; proxies_json: string; warnings_json: string; usage_json: string | null
   last_success_at: number | null; next_fetch_at: number | null
   last_error: string | null; created_at: number
@@ -39,6 +39,23 @@ function text(value: unknown, field: string, max: number, optional = false): str
   }
   return value.trim()
 }
+function websiteUrl(value: unknown): string {
+  const input = text(value, '官网地址', 2048, true)
+  if (!input) return ''
+  const url = URL.parse(input)
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.port) {
+    throw new SubscriptionError('请填写标准 HTTPS 官网地址，不能包含账号、密码或自定义端口')
+  }
+  return url.href
+}
+
+export function subscriptionWebsite(userId: number, id: number) {
+  const row = sql.get<{ website: string }>('SELECT website FROM subscription_sources WHERE user_id = ? AND id = ?', userId, id)
+  if (!row) throw new SubscriptionError('订阅源不存在', 404)
+  if (!row.website) throw new SubscriptionError('请先编辑订阅源并填写官网地址')
+  return row.website
+}
+
 function enabled(value: unknown, fallback = true): boolean {
   if (value === undefined) return fallback
   if (typeof value !== 'boolean') throw new SubscriptionError('enabled 必须是布尔值')
@@ -74,7 +91,7 @@ function sourceView(row: SourceMetadataRow): SubscriptionSource {
   const relay = subscriptionRelayState(row.id, row.fetch_agent_id)
   const fetchStatus = row.fetch_agent_id === null && inflight.has(keyOf(row.user_id, row.id)) ? 'fetching' : relay.status
   return {
-    id: row.id, name: row.name, url: row.url, note: row.note, enabled: Boolean(row.enabled),
+    id: row.id, name: row.name, url: row.url, website: row.website, note: row.note, enabled: Boolean(row.enabled),
     refresh_interval_minutes: row.refresh_interval_minutes,
     last_attempt_at: row.last_attempt_at, last_success_at: row.last_success_at,
     next_fetch_at: row.next_fetch_at, last_error: row.last_error,
@@ -105,7 +122,7 @@ function selectedSources(userId: number, value: unknown): number[] {
 
 export function listSubscriptionSources(userId: number): SubscriptionSource[] {
   // List polling needs metadata only, not every source's potentially large node cache.
-  return sql.all<SourceMetadataRow>(`SELECT id, user_id, name, url, note, enabled, refresh_interval_minutes,
+  return sql.all<SourceMetadataRow>(`SELECT id, user_id, name, url, website, note, enabled, refresh_interval_minutes,
     proxy_count, warnings_json, usage_json, last_attempt_at, last_success_at, next_fetch_at,
     last_error, fetch_history_json, created_at, updated_at, fetch_agent_id FROM subscription_sources WHERE user_id = ? ORDER BY id DESC`, userId).map(sourceView)
 }
@@ -149,9 +166,9 @@ export function createSubscriptionSource(userId: number, body: Body): Subscripti
   const agentId = validateSubscriptionRelay(body.fetch_agent_id)
   const now = Date.now()
   const result = sql.run(`INSERT INTO subscription_sources
-    (user_id, name, url, note, enabled, refresh_interval_minutes, next_fetch_at, created_at, updated_at, fetch_agent_id)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM subscription_sources WHERE user_id = ?) < 100`,
-    userId, name, url, note, Number(active), minutes, active ? now : null, now, now, agentId, userId)
+    (user_id, name, url, website, note, enabled, refresh_interval_minutes, next_fetch_at, created_at, updated_at, fetch_agent_id)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM subscription_sources WHERE user_id = ?) < 100`,
+    userId, name, url, websiteUrl(body.website), note, Number(active), minutes, active ? now : null, now, now, agentId, userId)
   if (!result.changes) throw new SubscriptionError('每个账号最多保存 100 个订阅源', 409)
   return sourceView(sourceRow(userId, result.lastInsertRowid))
 }
@@ -159,6 +176,7 @@ export function updateSubscriptionSource(userId: number, id: number, body: Body)
   const row = sourceRow(userId, id)
   const name = body.name === undefined ? row.name : text(body.name, '名称', 100)
   const url = body.url === undefined ? row.url : sourceUrl(body.url)
+  const website = body.website === undefined ? row.website : websiteUrl(body.website)
   const note = body.note === undefined ? row.note : text(body.note, '备注', 2000, true)
   const active = enabled(body.enabled, Boolean(row.enabled))
   const minutes = interval(body.refresh_interval_minutes, row.refresh_interval_minutes)
@@ -174,10 +192,10 @@ export function updateSubscriptionSource(userId: number, id: number, body: Body)
   // Configuration revision is independent of timestamps and refreshes, so even
   // two edits within one millisecond invalidate an old HTTP response.
   sql.tx(() => {
-    sql.run(`UPDATE subscription_sources SET name = ?, url = ?, note = ?, enabled = ?, fetch_agent_id = ?,
+    sql.run(`UPDATE subscription_sources SET name = ?, url = ?, website = ?, note = ?, enabled = ?, fetch_agent_id = ?,
       refresh_interval_minutes = ?, next_fetch_at = ?, revision = revision + 1, updated_at = ?,
       proxies_json = ?, proxy_count = ?, warnings_json = ?, usage_json = ?, last_success_at = ?, last_error = ?, last_attempt_at = ?, fetch_history_json = ?
-      WHERE user_id = ? AND id = ?`, name, url, note, Number(active), agentId, minutes, next, now,
+      WHERE user_id = ? AND id = ?`, name, url, website, note, Number(active), agentId, minutes, next, now,
       urlChanged ? '[]' : row.proxies_json, urlChanged ? 0 : row.proxy_count, urlChanged ? '[]' : row.warnings_json,
       urlChanged ? null : row.usage_json, urlChanged ? null : row.last_success_at,
       urlChanged ? null : row.last_error, urlChanged ? null : row.last_attempt_at,

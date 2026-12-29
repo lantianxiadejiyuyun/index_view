@@ -21,6 +21,7 @@ export type SubscriptionFetchRecord = {
 }
 
 export type SubscriptionSource = {
+  website: string
   fetch_history: SubscriptionFetchRecord[]
   id: number
   name: string

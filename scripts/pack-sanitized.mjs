@@ -12,7 +12,7 @@ const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta
 const INCLUDE = [
   'README.md', '脱敏说明.md', 'PLAN.md', 'package.json', 'pnpm-lock.yaml',
   'pnpm-workspace.yaml', 'Dockerfile', 'docker-compose.yml', '.env.example',
-  '.dockerignore', '.gitignore', 'app', 'agent', 'chrome_plug_in', 'scripts', 'tests',
+  '.dockerignore', '.gitignore', 'app', 'agent', 'browser', 'chrome_plug_in', 'scripts', 'tests',
 ]
 const EXCLUDED_DIRS = new Set([
   '.git', '.tmp', 'node_modules', '.pnpm-store', '.venv', '__pycache__', '.idea', '.vscode',

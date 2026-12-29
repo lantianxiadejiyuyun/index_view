@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Copy, Database, Layers, Loader2, Pause, Pencil, Play, Plus, RefreshCw, Rss, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react'
 import { PageShell } from '../components/PageShell.tsx'
+import { Globe } from 'lucide-react'
+import { CloudBrowser } from '../components/subscriptions/CloudBrowser.tsx'
 import { btnGhost, btnPrimary } from '../components/Modal.tsx'
 import { ProfileEditor, SourceEditor } from '../components/subscriptions/Editors.tsx'
 import { copySubscriptionText, OutputWarnings, SubscriptionPreview } from '../components/subscriptions/Preview.tsx'
@@ -32,6 +34,7 @@ function SourceCard({ source, relayNode, now, busy, refreshing, onEdit, onRefres
   onRemove: () => void
 }) {
   const usage = usageSummary(source.usage)
+  const [browsing, setBrowsing] = useState(false)
   const expiry = formatExpiry(source.usage?.expires_at, now)
   const progress = sourceFetchProgress(source)
   let host = source.url
@@ -74,6 +77,10 @@ function SourceCard({ source, relayNode, now, busy, refreshing, onEdit, onRefres
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line/10 pt-3">
         <button type="button" className={smallButton} disabled={busy || Boolean(progress)} onClick={onRefresh}>{refreshing || progress ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <RefreshCw className="size-3.5" aria-hidden />}{progress || (refreshing ? '正在提交…' : '立即拉取')}</button>
         <button type="button" className={smallButton} disabled={busy} onClick={onToggle}>{source.enabled ? <Pause className="size-3.5" aria-hidden /> : <Play className="size-3.5" aria-hidden />}{source.enabled ? '暂停定时' : '开启定时'}</button>
+        <button type="button" className={smallButton} disabled={busy} onClick={() => source.website ? setBrowsing(true) : onEdit()}>
+          <Globe className="size-3.5" aria-hidden />{source.website ? '官网' : '设置官网'}
+        </button>
+        {browsing && source.website && <CloudBrowser key={source.website} source={source} onClose={() => setBrowsing(false)} />}
         <div className="ml-auto flex"><button type="button" className={iconButton} disabled={busy} onClick={onEdit} aria-label={`编辑订阅源 ${source.name}`} title="编辑订阅源"><Pencil className="size-4" aria-hidden /></button><button type="button" className={`${iconButton} hover:text-danger`} disabled={busy} onClick={onRemove} aria-label={`删除订阅源 ${source.name}`} title="删除订阅源"><Trash2 className="size-4" aria-hidden /></button></div>
       </div>
     </article>

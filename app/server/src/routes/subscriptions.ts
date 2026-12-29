@@ -1,4 +1,6 @@
 import { Hono } from 'hono'
+import { request as httpRequest } from 'node:http'
+import { subscriptionWebsite } from '../lib/subscriptions.js'
 import { readJson } from '../lib/body.js'
 import {
   SubscriptionError, createSubscriptionProfile, createSubscriptionSource,
@@ -118,6 +120,39 @@ subscriptionRoutes.post('/subscriptions/ai/condition', requireAuth, async c => c
 subscriptionRoutes.post('/subscriptions/ai/conditions', requireAuth, async c => c.json(await generateSubscriptionAiConditions(c.get('user').id, await readAiBody(c.req.raw, 64 * 1024))))
 subscriptionRoutes.post('/agent/subscriptions/poll', async (c) => c.json(pollSubscriptionRelay(await readRelayBody(c), c.req.header('x-agent-key'))))
 subscriptionRoutes.post('/agent/subscriptions/result', async (c) => c.json(acceptSubscriptionRelay(await readRelayBody(c), c.req.header('x-agent-key'))))
+subscriptionRoutes.post('/subscriptions/sources/:id/browser', requireAuth, async c => {
+  const userId = c.get('user').id
+  const sourceId = idOf(c.req.param('id'))
+  const website = subscriptionWebsite(userId, sourceId)
+  const { actions, mobile } = await readJson(c)
+  if (!Array.isArray(actions) || actions.length > 100 || JSON.stringify(actions).length > 16384) {
+    throw new SubscriptionError('无效的浏览器操作')
+  }
+  const socketPath = process.env.BROWSER_SOCKET
+  if (!socketPath) throw new SubscriptionError('云浏览器未启用，请使用新版 Docker Compose 启动服务', 503)
+  const result = await new Promise<{ frame: Buffer; origin: string }>((resolve, reject) => {
+    const unavailable = () => reject(new SubscriptionError('云浏览器连接失败，请检查浏览器容器', 503))
+    const request = httpRequest({ socketPath, method: 'POST', path: '/', signal: AbortSignal.timeout(35000) }, response => {
+      const chunks: Buffer[] = []
+      response.on('error', unavailable)
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('end', () => {
+        if (response.statusCode !== 200) {
+          reject(new SubscriptionError(response.statusCode === 429 ? '云浏览器繁忙，请稍后重试' : '官网加载失败，请检查 HTTPS 地址和服务器网络', 503))
+          return
+        }
+        resolve({ frame: Buffer.concat(chunks), origin: String(response.headers['x-site-origin'] ?? '') })
+      })
+    })
+    request.on('error', unavailable)
+    request.end(JSON.stringify({ profile: `${userId}-${sourceId}`, website, mobile: mobile === true, actions }))
+  })
+  if (subscriptionWebsite(userId, sourceId) !== website) throw new SubscriptionError('官网已更改，请重新打开', 409)
+  c.header('Content-Type', 'image/jpeg')
+  c.header('X-Site-Origin', result.origin)
+  return c.body(new Uint8Array(result.frame))
+})
+
 subscriptionRoutes.post('/subscriptions/sources', requireAuth, async (c) =>
   c.json({ source: createSubscriptionSource(c.get('user').id, await readJson(c)) }, 201))
 subscriptionRoutes.put('/subscriptions/sources/:id', requireAuth, async (c) =>

@@ -21,6 +21,7 @@ export function SourceEditor({ source, relayNodes, onSave, onClose }: {
 }) {
   const [name, setName] = useState(source?.name ?? '')
   const [url, setUrl] = useState(source?.url ?? '')
+  const [website, setWebsite] = useState(source?.website ?? '')
   const [note, setNote] = useState(source?.note ?? '')
   const [enabled, setEnabled] = useState(source?.enabled ?? true)
   const [interval, setInterval] = useState(String(source?.refresh_interval_minutes ?? 60))
@@ -43,7 +44,7 @@ export function SourceEditor({ source, relayNodes, onSave, onClose }: {
     setSaving(true)
     setError(null)
     try {
-      await onSave({ name: name.trim(), url: url.trim(), note: note.trim(), enabled, refresh_interval_minutes: minutes, fetch_agent_id: fetchAgentId })
+      await onSave({ name: name.trim(), url: url.trim(), website: website.trim(), note: note.trim(), enabled, refresh_interval_minutes: minutes, fetch_agent_id: fetchAgentId })
     } catch (err) {
       if (!(err instanceof Error && err.name === 'AbortError')) setError(errorMessage(err, '保存订阅源失败'))
     } finally {
@@ -60,6 +61,11 @@ export function SourceEditor({ source, relayNodes, onSave, onClose }: {
         <fieldset disabled={saving} className="space-y-4 disabled:opacity-60">
           <div><label className={labelClass} htmlFor="subscription-source-name">名称</label><input id="subscription-source-name" className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} autoFocus placeholder="例如：日常使用" /></div>
           <div><label className={labelClass} htmlFor="subscription-source-url">订阅地址</label><input id="subscription-source-url" className={`${fieldClass} font-mono text-xs`} type="url" maxLength={4096} value={url} onChange={(e) => setUrl(e.target.value)} required autoComplete="off" spellCheck={false} placeholder="https://example.com/subscription" /><p className={hintClass}>填写原始订阅链接，支持 Clash / Mihomo YAML、节点链接或 Base64 链接列表。</p></div>
+          <div>
+            <label className={labelClass} htmlFor="subscription-website">官网地址（可选）</label>
+            <input id="subscription-website" className={fieldClass} type="url" maxLength={2048} value={website} onChange={event => setWebsite(event.target.value)} placeholder="https://example.com" autoComplete="off" />
+            <p className={hintClass}>填写 HTTPS 登录页。云浏览器按订阅源独立保存网站数据，登录同一导航账号的设备可共用。</p>
+          </div>
           <div>
             <label className={labelClass} htmlFor="subscription-source-agent">拉取方式</label>
             <select id="subscription-source-agent" className={fieldClass} value={fetchAgentId ?? ''} onChange={(event) => setFetchAgentId(event.target.value === '' ? null : Number(event.target.value))} aria-describedby="subscription-source-agent-hint">

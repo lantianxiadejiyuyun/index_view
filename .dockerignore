@@ -15,6 +15,7 @@ node_modules
 
 # 运行时数据：数据库（含 jwt_secret / 密码）、上传的图片、笔记
 app/server/data
+data
 
 # 构建产物：容器里自己会构建
 app/web/dist

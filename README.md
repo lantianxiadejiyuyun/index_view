@@ -143,7 +143,7 @@ pnpm dev
 
 ## 数据放在哪
 
-所有数据都在一个目录里，默认 `app/server/data/`，Docker 下是 `/data`（挂载到 `./data`）：
+导航站主数据默认在 `app/server/data/`，Docker 下是 `/data`（挂载到 `./data`）：
 
 ```
 data/
@@ -154,7 +154,7 @@ data/
 └── favicon-cache/    # 抓取过的网站图标缓存，删掉会自动重建
 ```
 
-**备份 = 复制这个目录。** 或者用 `scripts/backup.mjs`（见[备份与恢复](#备份与恢复)）。
+主数据可复制此目录或用 `scripts/backup.mjs` 备份。云浏览器另存于命名卷（见[备份与恢复](#备份与恢复)）。
 
 ---
 
@@ -750,7 +750,17 @@ Docker Compose 里就是取消 `docker-compose.yml` 中 `# COOKIE_SECURE: "true"
 
 ---
 
+## 订阅源云浏览器
+
+执行 `docker compose up -d --build` 同时启动导航站和独立 Chromium 服务。用 HTTPS 访问导航站，在订阅源卡片点「设置官网」，填入网站 HTTPS 登录页，保存后点「官网」。移动端点工具栏键盘图标输入。登录同一个导航账号的设备可操作同一个页面，建议一次只在一台设备操作。
+
+仅支持可通过公网 IPv4 和标准 HTTPS 端口访问的站点。浏览器服务通过 Unix 套接字接收导航站请求，无对外端口。默认 Linux 容器以非 root 身份运行，Chromium 进程沙箱默认关闭，限可信站点使用。支持用户命名空间的环境可为 browser 服务设置 `CHROMIUM_SANDBOX=true` 并配置相应 seccomp 策略。
+
+最多同时运行三个浏览器。停止请求 90 秒后释放浏览器进程，重新打开会从官网地址加载。持久 Cookie、本地存储和 IndexedDB 随配置目录保留。网站登录过期、临时会话和未提交的表单可能需要重新处理。
+
 ## 备份与恢复
+
+云浏览器配置存放在 Compose 的 `browser-profiles` 命名卷，按「用户 ID-订阅源 ID」分目录。备份和迁移时先停止服务，再把该卷与同一时点的 `./data` 一起备份和恢复。下方脚本仅覆盖主数据。请保护含登录信息的备份，避免执行会删除卷的 `docker compose down -v`。删除订阅源后保留对应的浏览器目录，新建源使用新目录。
 
 ```bash
 # 备份到 ./backups，保留最近 10 份
