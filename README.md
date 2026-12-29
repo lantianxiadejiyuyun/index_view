@@ -535,7 +535,8 @@ find /www/server/nginx/proxy_cache_dir -type f | wc -l
 - 定时拉取在 Node.js 服务端运行，关闭网页仍继续；支持暂停、手动刷新与批量刷新，失败保留上一次有效缓存。
 - 每个来源可指定已批准的探针代拉并回传，也可使用服务器直连。新版 `1.2.0` 探针通过 WSS 接收服务器下发的任务，HTTPS 回传内容；所有新版探针具备能力，只有被来源配置选中的探针执行对应任务，无需新增入站端口。旧版 `1.1.0` HTTPS 轮询保留兼容，详见 [探针代拉说明](app/server/SUBSCRIPTIONS.md#探针代拉与回传)。
 - 创建封装配置，选择来源并设置关键词筛选、协议筛选、命名前缀、订阅源名称位置、去重和路由规则。新配置默认将来源名称放在节点名前，例如 `[快雷] 香港01`；也可选择后置或不显示，旧配置保留原设置。
-- 路由规则支持导入 YAML / 文本文件或直接粘贴：自动提取 `rules`，显示错误行号、重复项和策略映射。上游自定义组名可映射为本站 `PROXY`、`DIRECT`、`REJECT`；预览通过后应用到表单，再保存封装配置。
+- 封装编辑器支持手动代理分组，可将节点拖入多个分组或在组间移动，保存后随 Clash / Mihomo YAML 输出。默认使用 `select`，无需测速。
+- 路由规则支持导入 YAML / 文本文件或直接粘贴，自动提取 `rules`，显示错误行号、重复项和策略映射。导入时可选择 `PROXY`、`DIRECT`、`REJECT` 或当前配置的自定义分组。
 - 在「设置 → AI 配置」（`/settings/ai`）统一管理 DeepSeek 预设和 OpenAI 兼容接口；填写 API Key 后，在封装页用中文描述分流需求，校验并预览生成的规则，再应用到草稿。API Key 在服务端按账号加密保存。设置首页已按功能拆分为独立页面，旧分区锚点链接仍可跳转。
 - 保存前可预览封装草稿；保存后可下载 Clash / Mihomo YAML、通用链接列表或 Base64 链接列表，并复制带独立令牌的客户端订阅地址。可随时停用配置或重置链接。
 
@@ -607,7 +608,7 @@ node agent/node/index.mjs --print-config   # 打印一份配置示例
 > **宿主没有 Node？**（NAS、路由器这类设备）用 Docker 跑，镜像和 compose 都在
 > [`agent/Dockerfile`](agent/Dockerfile) / [`agent/docker-compose.yml`](agent/docker-compose.yml)：
 > `cd agent && docker compose up -d --build`，详见
-> [`agent/README.md`](agent/README.md#放进-docker宿主没有-node-时用这个)。
+> [`agent/README.md`](agent/README.md#放进-docker宿主机没有-node-时用这个)。
 
 #### 推模式：探针反过来连主程序
 

@@ -14,6 +14,7 @@ let instance = 0
 async function worker(options = {}) {
   const moduleText = `
     import http from 'node:http'; import https from 'node:https';
+    import { setTimeout as subscriptionWait } from 'node:timers/promises';
     ${options.addresses ? `const subscriptionLookup=async()=>${JSON.stringify(options.addresses)};` : "import { lookup as subscriptionLookup } from 'node:dns/promises';"}
     import { BlockList, isIP } from 'node:net';
     import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
@@ -21,9 +22,9 @@ async function worker(options = {}) {
     let AGENT_KEY=${JSON.stringify(options.key ?? 'fixture-key')};
     const AGENT_ID='fixture-agent';
     let subscriptionApproved=${JSON.stringify(options.approved ?? true)};
-    const process={env:{AGENT_SUBSCRIPTION_ALLOW_PRIVATE_NETWORK:${JSON.stringify(options.allowPrivate ? 'true' : 'false')}}};
+    const process={env:{AGENT_SUBSCRIPTION_ALLOW_PRIVATE_NETWORK:${JSON.stringify(options.allowPrivate ? 'true' : 'false')},AGENT_SUBSCRIPTION_PUBLIC_DNS_HOSTS:${JSON.stringify(options.publicDnsHosts ?? '')}}};
     ${workerCode}
-    export { fetchAgentSubscription, isPublicSubscriptionAddress, subscriptionTick, subscriptionErrorCode };
+    export { fetchAgentSubscription, isPublicSubscriptionAddress, subscriptionTick, subscriptionErrorCode, resolveSubscriptionFakeIp };
     export function state() { return {pending:subscriptionPending,busy:subscriptionBusy,approved:subscriptionApproved} }
     export function setState(value) {
       if ('approved' in value) subscriptionApproved=value.approved;
@@ -42,7 +43,9 @@ before(async () => {
   upstream = createServer((req, res) => {
     const route = new URL(req.url, 'http://test').pathname
     upstreamHits.set(route, (upstreamHits.get(route) ?? 0) + 1)
-    if (route === '/reset') { req.socket.destroy(); return }
+    if (route === '/reset' || (route === '/flaky' && upstreamHits.get(route) < 3)) { req.socket.destroy(); return }
+    if (route === '/backoff' || route === '/short-lease') { res.writeHead(503); res.end(); return }
+    if (route === '/retry-after') { res.writeHead(503, { 'Retry-After': '90' }); res.end(); return }
     if (route === '/slow') { setTimeout(() => res.end('late'), 150).unref(); return }
     if (route === '/redirect') { res.writeHead(302, { location: '/yaml' }); res.end(); return }
     if (route === '/loop') { res.writeHead(302, { location: '/loop' }); res.end(); return }
@@ -68,6 +71,24 @@ async function eventually(predicate, timeout = 20_000) {
   throw new Error('Fixture did not reach expected state before deadline')
 }
 const codeIs = (expected) => (error) => error.code === expected && !error.message.includes('private-secret')
+
+test('Fake-IP DNS recovery is exact-host only and still rejects private DNS answers', async t => {
+  const fake = [{ address: '198.18.2.153', family: 4 }]
+  const agent = await worker({ publicDnsHosts: 'source.example', addresses: fake })
+  let ip = '1.1.1.1'
+  const dns = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(String(url), 'https://cloudflare-dns.com/dns-query?name=source.example&type=A')
+    return Response.json({ Status: 0, Answer: [{ type: 1, data: ip }] })
+  })
+  const signal = AbortSignal.timeout(1000)
+  assert.deepEqual(await agent.resolveSubscriptionFakeIp('other.example', fake, signal), fake)
+  const mixed = [...fake, { address: '127.0.0.1', family: 4 }]
+  assert.deepEqual(await agent.resolveSubscriptionFakeIp('source.example', mixed, signal), mixed)
+  assert.equal(dns.mock.callCount(), 0)
+  assert.deepEqual(await agent.resolveSubscriptionFakeIp('source.example', fake, signal), [{ address: ip, family: 4 }])
+  ip = '192.168.1.1'
+  await assert.rejects(agent.fetchAgentSubscription('https://source.example/private-secret'), codeIs('PRIVATE_ADDRESS'))
+})
 
 test('agent subscription URL and address boundary validation blocks local and reserved targets', async () => {
   for (const value of ['file:///private-secret', 'http://a:b@public.example', 'https://example.com/#secret', 'http://[bad', 'http://example.com/\nprivate-secret']) {
@@ -107,4 +128,29 @@ test('agent fetch caps streamed, declared and decompressed bytes and normalizes 
   assert.equal(fetcher.subscriptionErrorCode({ code: 'CERT_HAS_EXPIRED' }), 'TLS_ERROR')
   assert.equal(fetcher.subscriptionErrorCode({ code: 'ENETUNREACH' }), 'NETWORK_UNREACHABLE')
   assert.equal(fetcher.subscriptionErrorCode({ code: 'EAI_AGAIN' }), 'DNS_ERROR')
+  assert.equal(upstreamHits.get('/reset'), 3)
+  assert.equal(upstreamHits.get('/http-error'), 1)
+  assert.equal(upstreamHits.get('/slow'), 1)
+})
+
+test('two resets recover inside the same task, while deadlines and Retry-After prevent replay', async () => {
+  const result = await fetcher.fetchAgentSubscription(`${upstreamBase}/flaky`, { allowPrivate: true })
+  assert.equal(result.attempts, 3)
+  assert.equal(upstreamHits.get('/flaky'), 3)
+  assert.match(result.subscription_userinfo, /total=100/)
+  await assert.rejects(fetcher.fetchAgentSubscription(`${upstreamBase}/retry-after`, { allowPrivate: true }),
+    error => error.http_status === 503 && error.retryAfter && error.attempts === 1)
+  await assert.rejects(fetcher.fetchAgentSubscription(`${upstreamBase}/short-lease`, { allowPrivate: true, deadline: Date.now() + 400 }),
+    error => error.http_status === 503 && error.attempts === 1)
+  assert.equal(upstreamHits.get('/retry-after'), 1)
+  assert.equal(upstreamHits.get('/short-lease'), 1)
+})
+
+test('revoking authorization interrupts backoff without another upstream request', async () => {
+  const controller = new AbortController()
+  const pending = fetcher.fetchAgentSubscription(`${upstreamBase}/backoff`, { allowPrivate: true, signal: controller.signal })
+  await eventually(() => upstreamHits.has('/backoff'))
+  controller.abort()
+  await assert.rejects(pending, error => error.name === 'AbortError' || error.code === 'TIMEOUT')
+  assert.equal(upstreamHits.get('/backoff'), 1)
 })

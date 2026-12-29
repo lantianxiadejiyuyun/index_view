@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { after, before, test } from 'node:test'
+import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 import { SERVER_ESM_BANNER } from '../scripts/server-bundle-options.mjs'
 
@@ -25,6 +26,98 @@ const uuid = '7d563f46-cc33-4818-ad12-cc20d7e3bb13'
 const rules = (input = {}) => codec.normalizeSubscriptionRules(input)
 const output = (proxies, format = 'clash', settings = {}) => codec.buildSubscriptionOutput([{ id: 1, name: '来源 A', proxies }], rules(settings), format)
 const getProxies = result => codec.parseSubscription(result.content).proxies
+const yaml = createRequire(new URL('../app/server/package.json', import.meta.url))('yaml')
+
+test('reads and re-saves policies persisted by the previous production editor', () => {
+  const base = { type: 'select', direct: false, include: [], exclude: [], groups: [], node_refs: [], url: null, interval: null, tolerance: null }
+  const old = { groups: [
+    { ...base, name: '地区', type: 'url-test', include: ['HK'], url: 'https://example.test/ping', interval: 120, tolerance: 0 },
+    { ...base, name: '线路', direct: true, groups: ['地区'], node_refs: [{ source_id: 7, name: 'JP' }] },
+  ], rules: ['MATCH,线路'] }
+  const normalized = rules(old)
+  assert.deepEqual(rules(JSON.parse(JSON.stringify(normalized))), normalized)
+  const result = codec.buildSubscriptionOutput([{ id: 7, name: '来源', proxies: [ss('HK'), ss('JP', { port: 444 })] }], normalized, 'clash')
+  const groups = yaml.parse(result.content)['proxy-groups']
+  assert.deepEqual(groups.find(g => g.name === '地区'), { name: '地区', type: 'url-test', proxies: ['HK'], url: 'https://example.test/ping', interval: 120, tolerance: 0 })
+  assert.deepEqual(groups.find(g => g.name === '线路').proxies, ['JP', '地区', 'DIRECT'])
+})
+
+test('pins one manual usage group and preserves only known fields for each selected source', () => {
+  const first = { id: 1, name: '机场', proxies: [ss('节点')], usage: { upload: 512, download: 512, total: 2048, expires_at: Date.UTC(2026, 11, 31, 16) } }
+  const partial = { id: 2, name: '机场', proxies: [ss('重复')], usage: { upload: null, download: 512, total: 4096, expires_at: null } }
+  const unlimited = { id: 3, name: '长期', proxies: [], usage: { upload: null, download: null, total: 0, expires_at: 0 } }
+  const absent = { id: 4, name: '无信息', proxies: [], usage: { upload: 1, download: 2, total: null, expires_at: null } }
+  const inputs = [first, partial, unlimited, absent]
+  const settings = rules({ groups: [{ name: '地区', members: ['DIRECT'] }] })
+  const out = codec.buildSubscriptionOutput(inputs, settings, 'clash')
+  const parsed = yaml.parse(out.content)
+  const [usage, main, region, ...labels] = parsed['proxy-groups']
+  const members = [
+    '[机场 #1] 套餐到期时间 · 2027-01-01 00:00:00 (UTC+8)', '[机场 #1] 套餐剩余流量 · 1 KiB', '[机场 #1] 套餐总计流量 · 2 KiB',
+    '[机场 #2] 套餐总计流量 · 4 KiB',
+    '[长期] 套餐到期时间 · 长期有效', '[长期] 套餐剩余流量 · 不限流量', '[长期] 套餐总计流量 · 不限流量',
+  ]
+  assert.deepEqual(usage, { name: '套餐流量', type: 'select', proxies: members })
+  assert.deepEqual(labels, members.map(name => ({ name, type: 'select', proxies: ['PROXY'], hidden: true })))
+  assert.deepEqual(main.proxies, ['节点', 'DIRECT', '地区'])
+  assert.equal(region.name, '地区')
+  assert.equal(out.proxy_count, 1)
+  assert.equal(parsed.proxies.length, 1)
+  assert.deepEqual(parsed.rules, ['MATCH,PROXY'])
+  for (const format of ['links', 'base64']) {
+    assert.equal(codec.buildSubscriptionOutput(inputs, settings, format).content, codec.buildSubscriptionOutput([{ ...first, usage: null }], settings, format).content)
+  }
+  const missing = yaml.parse(codec.buildSubscriptionOutput([{ ...absent, proxies: first.proxies }], settings, 'clash').content)
+  assert.deepEqual(missing['proxy-groups'].map(group => group.name), ['PROXY', '地区'])
+})
+
+test('plan labels handle exhausted quotas, invalid dates and existing group or node names', () => {
+  const name = '[A] 套餐剩余流量 · 0 B'
+  const input = { id: 1, name: 'A', proxies: [ss(name)], usage: { upload: 20, download: 10, total: 15, expires_at: Number.MAX_SAFE_INTEGER } }
+  const settings = rules({ groups: [{ name: '套餐流量', members: ['DIRECT'] }], rules: ['MATCH,套餐流量'] })
+  const config = yaml.parse(codec.buildSubscriptionOutput([input], settings, 'clash').content)
+  const [info, main, custom] = config['proxy-groups']
+  assert.equal(info.name, '套餐流量 (2)')
+  assert.deepEqual(info.proxies, [`${name} (2)`, '[A] 套餐总计流量 · 15 B'])
+  assert.deepEqual(main.proxies, [name, 'DIRECT', '套餐流量'])
+  assert.equal(custom.name, '套餐流量')
+  assert.deepEqual(config.rules, ['MATCH,套餐流量'])
+})
+
+test('manual group membership survives source reordering, renaming, deduplication and missing cache entries', () => {
+  const first = { id: 10, name: 'A', proxies: [ss('东京'), ss('同名', { port: 81 }), ss('同名', { port: 82 })] }
+  const second = { id: 20, name: 'B', proxies: [ss('重复节点')] }
+  const nodes = codec.subscriptionGroupNodes([first, second], rules())
+  assert.equal(nodes.length, 3)
+  assert.deepEqual(nodes[0].origins, [
+    { source_id: 10, source_name: 'A', name: '东京' }, { source_id: 20, source_name: 'B', name: '重复节点' },
+  ])
+  const settings = rules({
+    prepend_source: true, groups: [
+      { name: '东京', members: [nodes[0].id, nodes[2].id, 'DIRECT'] },
+      { name: 'AI 服务', members: [nodes[0].id, nodes[0].aliases[0]] },
+    ],
+    rules: ['DOMAIN,example.com,AI 服务', 'MATCH,东京'],
+  })
+  const reordered = [second, { ...first, proxies: [...first.proxies].reverse() }]
+  const render = (inputs, options = settings) => yaml.parse(codec.buildSubscriptionOutput(inputs, options, 'clash').content)
+  const config = render(reordered)
+  assert.deepEqual(config['proxy-groups'].slice(1), [
+    { name: '东京', type: 'select', proxies: ['[B] 重复节点', '[A] 同名', 'DIRECT'] },
+    { name: 'AI 服务', type: 'select', proxies: ['[B] 重复节点'] },
+  ])
+  assert.equal(config.proxies.find(node => node.name === '[A] 同名').port, 82)
+  assert.deepEqual(config.rules, settings.rules)
+  assert.ok(config['proxy-groups'][0].proxies.includes('AI 服务'))
+  const collision = render([first], { ...settings, prepend_source: false })
+  assert.equal(collision['proxy-groups'][1].proxies[0], '东京 (2)')
+  const missing = render([{ ...first, proxies: [ss('其他')] }])
+  assert.deepEqual(missing['proxy-groups'][1].proxies, ['DIRECT'])
+  assert.deepEqual(missing['proxy-groups'][2].proxies, ['REJECT'])
+  for (const name of ['PROXY', 'DIRECT', 'GLOBAL', 'x,y', '']) assert.throws(() => rules({ groups: [{ name, members: [] }] }))
+  assert.throws(() => rules({ groups: [{ name: '重复', members: [] }, { name: '重复', members: [] }] }))
+  assert.throws(() => rules({ groups: [{ name: '无效引用', members: ['not-a-node'] }] }))
+})
 
 test('extracts Clash/proxy-provider YAML without losing nested or future proxy parameters', () => {
   const original = ss('nested', { 'plugin-opts': { mode: 'websocket', headers: { Host: 'tls.example' }, unknown: [true, 4, null] }, 'future-extension': { key: '值' } })

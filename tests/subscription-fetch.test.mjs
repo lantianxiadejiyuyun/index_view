@@ -8,6 +8,7 @@ let fetcher
 let server
 let base
 let requests = 0
+let flaky = 0
 async function loadFixtureFetcher({ addresses, error } = {}) {
   const bundled = await build({
     entryPoints: ['app/server/src/lib/subscription-fetch.ts'], bundle: true, platform: 'node', format: 'esm', write: false,
@@ -36,6 +37,7 @@ before(async () => {
   fetcher = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`)
   server = createServer((req, res) => {
     requests++
+    if (req.url === '/flaky' && ++flaky < 3) { res.writeHead(503); res.end(); return }
     res.setHeader('connection', 'close')
     if (req.url.startsWith('/reset')) { req.socket.destroy(); return }
     if (req.url === '/redirect') { res.writeHead(302, { location: '/yaml' }); res.end(); return }
@@ -157,4 +159,15 @@ test('socket and aggregate errors report useful causes without leaking credentia
       return true
     })
   }
+})
+
+test('temporary failures retry twice, credential rejection does not retry', async () => {
+  const attempts = []
+  const result = await fetcher.fetchSubscription(`${base}/flaky`, { allowPrivate: true, onAttempt: n => attempts.push(n) })
+  assert.deepEqual(attempts, [1, 2, 3])
+  assert.match(result.text, /proxies/)
+  assert.equal(flaky, 3)
+  const before = requests
+  await assert.rejects(fetcher.fetchSubscription(`${base}/error`, { allowPrivate: true }), /403/)
+  assert.equal(requests - before, 1)
 })

@@ -2,7 +2,8 @@ import { Hono } from 'hono'
 import { readJson } from '../lib/body.js'
 import {
   SubscriptionError, createSubscriptionProfile, createSubscriptionSource,
-  deleteSubscriptionProfile, deleteSubscriptionSource, listSubscriptionProfiles, listSubscriptionSources,
+  createRoutingPreset, deleteRoutingPreset, getRoutingPreset, listRoutingPresets,
+  deleteSubscriptionProfile, deleteSubscriptionSource, listDraftGroupNodes, listSubscriptionProfiles, listSubscriptionSources,
   previewSubscriptionProfile, previewSubscriptionDraft, refreshSubscriptionSource, refreshSubscriptionSources,
   rotateSubscriptionToken, subscriptionFeed, subscriptionFormat, updateSubscriptionProfile, updateSubscriptionSource,
 } from '../lib/subscriptions.js'
@@ -10,7 +11,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { SubscriptionRelayError, acceptSubscriptionRelay, listSubscriptionRelayNodes, pollSubscriptionRelay, readRelayBody } from '../lib/subscription-relay.js'
 import type { AppEnv } from '../types.js'
 import { importSubscriptionRules } from '../lib/subscription-rule-import.js'
-import { generateSubscriptionAiRules, getSubscriptionAiSettings, saveSubscriptionAiSettings, testSubscriptionAi } from '../lib/subscription-ai.js'
+import { generateSubscriptionAiCondition, generateSubscriptionAiConditions, generateSubscriptionAiRules, getSubscriptionAiSettings, saveSubscriptionAiSettings, testSubscriptionAi } from '../lib/subscription-ai.js'
 import { SubscriptionAiError } from '../lib/subscription-ai-transport.js'
 
 export const subscriptionRoutes = new Hono<AppEnv>()
@@ -94,6 +95,16 @@ subscriptionRoutes.get('/subscriptions', requireAuth, (c) => {
   const userId = c.get('user').id
   return c.json({ sources: listSubscriptionSources(userId), profiles: listSubscriptionProfiles(userId), relay_nodes: listSubscriptionRelayNodes(), server_time: Date.now() })
 })
+subscriptionRoutes.get('/subscriptions/rules/presets', requireAuth, c =>
+  c.json({ presets: listRoutingPresets(c.get('user').id) }))
+subscriptionRoutes.get('/subscriptions/rules/presets/:id', requireAuth, c =>
+  c.json({ preset: getRoutingPreset(c.get('user').id, idOf(c.req.param('id'))) }))
+subscriptionRoutes.post('/subscriptions/rules/presets', requireAuth, async c =>
+  c.json({ preset: createRoutingPreset(c.get('user').id, await readJson(c)) }, 201))
+subscriptionRoutes.delete('/subscriptions/rules/presets/:id', requireAuth, c => {
+  deleteRoutingPreset(c.get('user').id, idOf(c.req.param('id')))
+  return c.json({ ok: true })
+})
 subscriptionRoutes.post('/subscriptions/rules/import', requireAuth, async (c) => {
   const input = await readRuleImportBody(c.req.raw)
   if (input === IMPORT_TOO_LARGE) return c.json({ error: 'payload_too_large', message: '规则导入请求过大，文件内容不能超过 1 MiB。' }, 413)
@@ -103,6 +114,8 @@ subscriptionRoutes.get('/subscriptions/ai/settings', requireAuth, c => c.json({ 
 subscriptionRoutes.put('/subscriptions/ai/settings', requireAuth, async c => c.json({ settings: saveSubscriptionAiSettings(c.get('user').id, await readAiBody(c.req.raw, 16 * 1024)) }))
 subscriptionRoutes.post('/subscriptions/ai/test', requireAuth, async c => c.json(await testSubscriptionAi(c.get('user').id)))
 subscriptionRoutes.post('/subscriptions/ai/generate', requireAuth, async c => c.json(await generateSubscriptionAiRules(c.get('user').id, await readAiBody(c.req.raw))))
+subscriptionRoutes.post('/subscriptions/ai/condition', requireAuth, async c => c.json(await generateSubscriptionAiCondition(c.get('user').id, await readAiBody(c.req.raw, 64 * 1024))))
+subscriptionRoutes.post('/subscriptions/ai/conditions', requireAuth, async c => c.json(await generateSubscriptionAiConditions(c.get('user').id, await readAiBody(c.req.raw, 64 * 1024))))
 subscriptionRoutes.post('/agent/subscriptions/poll', async (c) => c.json(pollSubscriptionRelay(await readRelayBody(c), c.req.header('x-agent-key'))))
 subscriptionRoutes.post('/agent/subscriptions/result', async (c) => c.json(acceptSubscriptionRelay(await readRelayBody(c), c.req.header('x-agent-key'))))
 subscriptionRoutes.post('/subscriptions/sources', requireAuth, async (c) =>
@@ -120,6 +133,8 @@ subscriptionRoutes.post('/subscriptions/refresh', requireAuth, async (c) =>
 
 subscriptionRoutes.post('/subscriptions/profiles', requireAuth, async (c) =>
   c.json({ profile: createSubscriptionProfile(c.get('user').id, await readJson(c)) }, 201))
+subscriptionRoutes.post('/subscriptions/profiles/group-nodes', requireAuth, async c =>
+  c.json(listDraftGroupNodes(c.get('user').id, await readJson(c))))
 subscriptionRoutes.post('/subscriptions/profiles/preview', requireAuth, async c =>
   c.json(previewSubscriptionDraft(c.get('user').id, await readAiBody(c.req.raw, 4 * 1024 * 1024), subscriptionFormat(c.req.query('format')))))
 subscriptionRoutes.put('/subscriptions/profiles/:id', requireAuth, async (c) =>

@@ -84,7 +84,7 @@ async function settings(body = { api_key: 'sk-fixture-private' }, auth = token) 
 }
 
 test('DeepSeek defaults, settings encryption, account isolation and bootstrap exclusion', async () => {
-  assert.equal(h.sql.get('PRAGMA user_version').user_version, 17)
+  assert.equal(h.sql.get('PRAGMA user_version').user_version, 19)
   const initial = await request('/ai/settings')
   assert.equal(initial.headers.get('cache-control'), 'no-store')
   assert.deepEqual((await initial.json()).settings, { provider: 'deepseek', base_url: 'https://api.deepseek.com', model: 'deepseek-flash', has_api_key: false, configured: false })
@@ -153,6 +153,65 @@ test('generation transmits only explicit requirement/current rules and DeepSeek 
   await settings({ provider: 'openai-compatible', base_url: 'https://compatible.example/v1', api_key: 'custom-key' })
   await request('/ai/generate', { prompt: 'default', current_rules: [] })
   assert.deepEqual(Object.keys(calls[1][2]).sort(), ['messages', 'model', 'stream'])
+})
+
+test('a single condition uses account settings, normalizes options and sends only the description', async () => {
+  assert.equal((await request('/ai/condition', { prompt: '匹配日本网段' }, null)).status, 401)
+  assert.equal((await request('/ai/condition', { prompt: '匹配日本网段' })).status, 400)
+  await settings()
+  assert.equal((await request('/ai/condition', { prompt: '  ' })).status, 400)
+  assert.equal((await request('/ai/condition', { prompt: 'a'.repeat(8001) })).status, 400)
+  assert.equal(calls.length, 0)
+  for (const [raw, normalized] of [
+    ['ip-cidr, 10.0.0.0/8 , no-resolve', 'IP-CIDR,10.0.0.0/8,no-resolve'],
+    ['domain-suffix,example.jp', 'DOMAIN-SUFFIX,example.jp'], ['network,UDP', 'NETWORK,udp'],
+  ]) {
+    respond = async () => completion(JSON.stringify({ condition: raw }))
+    const result = await request('/ai/condition', { prompt: '  匹配单个条件 ', policy: '日本', current_rules: validRules, sources: ['test-private-url'] })
+    assert.equal(result.status, 200)
+    assert.deepEqual(await result.json(), { condition: normalized })
+    assert.deepEqual(JSON.parse(calls.at(-1)[2].messages[1].content), { request: '匹配单个条件' })
+  }
+})
+
+test('a single condition rejects fallback, extra policy, multiple rules, malformed values and incomplete output', async () => {
+  await settings()
+  for (const value of ['MATCH,PROXY', 'DOMAIN-SUFFIX,example.jp,日本', 'DST-PORT,0', 'NETWORK,tcp,no-resolve',
+    'RULE-SET,foo', 'DOMAIN,example.jp\n', 'DOMAIN-KEYWORD,' + 'x'.repeat(1000), ['GEOIP,JP', 'GEOIP,CN']]) {
+    respond = async () => completion(JSON.stringify({ condition: value }))
+    assert.equal((await request('/ai/condition', { prompt: '测试' })).status, 502)
+  }
+  for (const text of ['invalid', '{"rules":[]}', '{"condition":"GEOIP,JP","policy":"日本"}']) {
+    respond = async () => completion(text)
+    assert.equal((await request('/ai/condition', { prompt: '测试' })).status, 502)
+  }
+  respond = async () => completion('{"condition":null}')
+  const ambiguous = await request('/ai/condition', { prompt: '多个独立域名' })
+  assert.equal(ambiguous.status, 400)
+  assert.match((await ambiguous.json()).message, /一条匹配条件/)
+  respond = async () => completion('{"condition":"GEOIP,JP"}', 'length')
+  assert.equal((await request('/ai/condition', { prompt: '测试' })).status, 502)
+})
+
+test('plain-language group requests return ordered validated conditions and coverage or clarification', async () => {
+  const prompt = '我需要支持所有的美国模型'
+  const summary = '覆盖所列服务的网页和 API 域名。第三方托管的模型可能需要其他域名。'
+  assert.equal((await request('/ai/conditions', { prompt }, null)).status, 401)
+  await settings()
+  const generate = async conditions => {
+    respond = async () => completion(JSON.stringify({ conditions, summary }))
+    return request('/ai/conditions', { prompt, current_rules: validRules, policy: 'AI' })
+  }
+  const ok = await generate(['domain-suffix,openai.com', 'DOMAIN-SUFFIX,openai.com', 'domain-suffix,claude.ai'])
+  assert.equal(ok.status, 200)
+  assert.deepEqual(await ok.json(), { conditions: ['DOMAIN-SUFFIX,openai.com', 'DOMAIN-SUFFIX,claude.ai'], summary })
+  assert.deepEqual(JSON.parse(calls[0][2].messages[1].content), { request: prompt })
+  assert.deepEqual(await (await generate([])).json(), { conditions: [], summary })
+  for (const entries of [['DOMAIN,a.example', 'MATCH,PROXY'], ['DOMAIN,a.example,AI'], Array(101).fill('GEOIP,JP')]) {
+    const invalid = await generate(entries)
+    assert.equal(invalid.status, 502)
+    assert.equal((await invalid.json()).conditions, undefined)
+  }
 })
 
 test('invalid AI response never partially applies or silently maps policies/defaults', async () => {

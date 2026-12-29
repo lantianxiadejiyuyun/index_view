@@ -454,6 +454,24 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_lingxi_vault_audit_user ON lingxi_vault_audit(user_id, created_at);
     `,
   },
+  {
+    version: 18,
+    name: 'subscription-routing-presets',
+    up: `
+      CREATE TABLE subscription_routing_presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        rules_json TEXT NOT NULL,
+        UNIQUE (user_id, name)
+      );
+    `,
+  },
+  {
+    version: 19,
+    name: 'subscription-refresh-history',
+    up: `ALTER TABLE subscription_sources ADD COLUMN fetch_history_json TEXT NOT NULL DEFAULT '[]';`,
+  },
 ]
 export const DEFAULT_SETTINGS: Record<string, string> = {
   site_title: '我的导航',

@@ -36,8 +36,9 @@ import { fileURLToPath } from 'node:url'
 import { lookup as subscriptionLookup } from 'node:dns/promises'
 import { BlockList, isIP } from 'node:net'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
+import { setTimeout as subscriptionWait } from 'node:timers/promises'
 
-const VERSION = '1.2.0'
+const VERSION = '1.2.1'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 // ── 常见端口 → 服务名 ────────────────────────────────────────────
@@ -1363,29 +1364,58 @@ function subscriptionUrl(value) {
   return url
 }
 
-async function subscriptionRequest(url, signal, allowPrivate, maxBytes) {
+const subscriptionPublicDnsHosts = new Set((process.env.AGENT_SUBSCRIPTION_PUBLIC_DNS_HOSTS ?? '')
+  .split(',').map(host => host.trim().toLowerCase()).filter(Boolean))
+
+async function resolveSubscriptionFakeIp(hostname, addresses, signal) {
+  if (!subscriptionPublicDnsHosts.has(hostname.toLowerCase()) || !addresses.length ||
+      !addresses.every(({ address }) => isIP(address) === 4 && /^198\.(18|19)\./.test(address))) return addresses
+
+  // Query only the exact configured hostname. Keep the subscription URL and its credentials on the agent.
+  const endpoint = new URL('https://cloudflare-dns.com/dns-query')
+  endpoint.searchParams.set('name', hostname)
+  endpoint.searchParams.set('type', 'A')
+  try {
+    const res = await fetch(endpoint, { headers: { accept: 'application/dns-json' }, redirect: 'error', signal })
+    if (!res.ok) throw subscriptionError('DNS_ERROR')
+    const answer = await res.json()
+    if (answer.Status !== 0 || answer.TC || !Array.isArray(answer.Answer)) throw subscriptionError('DNS_ERROR')
+    const ips = answer.Answer.filter(rr => rr.type === 1).map(rr => rr.data)
+    if (!ips.length || ips.some(ip => typeof ip !== 'string' || isIP(ip) !== 4)) throw subscriptionError('DNS_ERROR')
+    return [...new Set(ips)].map(address => ({ address, family: 4 }))
+  } catch {
+    throw subscriptionError(signal.aborted ? 'TIMEOUT' : 'DNS_ERROR')
+  }
+}
+
+async function subscriptionRequest(url, signal, allowPrivate, maxBytes, preferIPv4) {
   signal.throwIfAborted()
   const hostname = url.hostname.replace(/^\[|\]$/g, '')
   const family = isIP(hostname)
-  const addresses = family ? [{ address: hostname, family }] : await new Promise((resolve, reject) => {
+  let addresses = family ? [{ address: hostname, family }] : await new Promise((resolve, reject) => {
     const abort = () => reject(subscriptionError('TIMEOUT'))
     signal.addEventListener('abort', abort, { once: true })
     subscriptionLookup(hostname, { all: true, verbatim: true }).then(resolve, () => reject(subscriptionError('DNS_ERROR')))
       .finally(() => signal.removeEventListener('abort', abort))
   })
   signal.throwIfAborted()
+  if (!family && !allowPrivate) addresses = await resolveSubscriptionFakeIp(hostname, addresses, signal)
   if (!addresses.length) throw subscriptionError('DNS_ERROR')
   if (!allowPrivate && addresses.some(({ address }) => !isPublicSubscriptionAddress(address))) throw subscriptionError('PRIVATE_ADDRESS')
+  // Prefer IPv4 on the first retry only. Validate the entire answer first, and
+  // retain IPv6 as a fallback, including for IPv6-only origins.
+  const pinned = preferIPv4 ? [...addresses].sort((a, b) => a.family - b.family) : addresses
   return new Promise((resolve, reject) => {
     const request = url.protocol === 'https:' ? https.request : http.request
     const req = request(url, {
       signal,
+      agent: false,
       autoSelectFamily: true,
       autoSelectFamilyAttemptTimeout: 250,
       // Pin all validated DNS results while keeping the original Host / SNI.
       lookup: (_hostname, options, callback) => {
-        if (options.all) callback(null, addresses)
-        else callback(null, addresses[0].address, addresses[0].family)
+        if (options.all) callback(null, pinned)
+        else callback(null, pinned[0].address, pinned[0].family)
       },
       rejectUnauthorized: true,
       headers: {
@@ -1402,7 +1432,9 @@ async function subscriptionRequest(url, signal, allowPrivate, maxBytes) {
         return
       }
       if (status !== 200) {
-        reject(subscriptionError('HTTP_ERROR', status))
+        const error = subscriptionError('HTTP_ERROR', status)
+        error.retryAfter = res.headers['retry-after'] !== undefined
+        reject(error)
         res.destroy()
         return
       }
@@ -1430,9 +1462,32 @@ async function subscriptionRequest(url, signal, allowPrivate, maxBytes) {
 }
 
 async function fetchAgentSubscription(value, options = {}) {
+  // Keep retries inside this lease. A replay or a failed result POST must not
+  // start another series of downloads. Explicit timeouts bound the entire series.
+  const deadline = options.deadline ?? (options.timeoutMs == null ? Infinity : Date.now() + options.timeoutMs)
+  let attempts = 0
+  for (;;) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0 || options.signal?.aborted) throw Object.assign(subscriptionError('TIMEOUT'), { attempts })
+    attempts++
+    try {
+      const result = await fetchAgentAttempt(value, options, Math.min(30_000, remaining), attempts === 2)
+      return { ...result, attempts }
+    } catch (error) {
+      error.attempts = attempts
+      const temporary = ['TIMEOUT', 'NETWORK_UNREACHABLE', 'CONNECTION_RESET', 'DNS_ERROR'].includes(error.code)
+        || (error.code === 'HTTP_ERROR' && [502, 503, 504].includes(error.http_status) && !error.retryAfter)
+      const delay = 500 * 2 ** (attempts - 1)
+      if (!temporary || attempts >= 3 || options.signal?.aborted || Date.now() + delay >= deadline) throw error
+      await subscriptionWait(delay, undefined, { signal: options.signal })
+    }
+  }
+}
+
+async function fetchAgentAttempt(value, options, timeoutMs, preferIPv4) {
   const allowPrivate = options.allowPrivate ?? process.env.AGENT_SUBSCRIPTION_ALLOW_PRIVATE_NETWORK === 'true'
   const maxBytes = options.maxBytes ?? SUBSCRIPTION_MAX_BYTES
-  const timeout = AbortSignal.timeout(options.timeoutMs ?? 15_000)
+  const timeout = AbortSignal.timeout(timeoutMs)
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
   let url = subscriptionUrl(value)
   const seen = new Set()
@@ -1440,7 +1495,7 @@ async function fetchAgentSubscription(value, options = {}) {
     for (let hop = 0; hop <= 3; hop++) {
       if (seen.has(url.href)) throw subscriptionError('INVALID_URL')
       seen.add(url.href)
-      const result = await subscriptionRequest(url, signal, allowPrivate, maxBytes)
+      const result = await subscriptionRequest(url, signal, allowPrivate, maxBytes, preferIPv4)
       if (result.status >= 300 && result.status < 400) {
         if (hop === 3 || !result.headers.location) throw subscriptionError('INVALID_URL')
         let next
@@ -1471,7 +1526,9 @@ async function fetchAgentSubscription(value, options = {}) {
     }
     throw subscriptionError('INVALID_URL')
   } catch (error) {
-    throw subscriptionError(subscriptionErrorCode(error, signal), error?.http_status)
+    const sanitized = subscriptionError(subscriptionErrorCode(error, signal), error?.http_status)
+    if (error?.retryAfter) sanitized.retryAfter = true
+    throw sanitized
   }
 }
 
@@ -1660,12 +1717,14 @@ async function subscriptionTick() {
     let result
     try {
       result = await fetchAgentSubscription(job.url, {
-        timeoutMs: Math.max(1, Math.min(15_000, deadline - Date.now())),
+        // Leave time for the 10s control request even if the job was queued.
+        deadline: deadline - 10_000,
         signal: AbortSignal.any([subscriptionShutdown.signal, controller.signal]),
       })
     } catch (error) {
-      result = { error_code: subscriptionErrorCode(error) }
+      result = { error_code: subscriptionErrorCode(error), attempts: error.attempts ?? 0 }
       if (result.error_code === 'HTTP_ERROR' && Number.isInteger(error.http_status)) result.http_status = error.http_status
+      if (error.retryAfter) result.retry_after = true
     }
     if (epoch !== subscriptionEpoch || key !== AGENT_KEY || !subscriptionApproved || controller.signal.aborted) return
     subscriptionPending = { key, expires_at: deadline, attempts: 0, retry_at: 0, result: { job_id: job.id, ...result } }

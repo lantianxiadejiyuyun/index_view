@@ -25,6 +25,7 @@ const PhotosPage = lazy(() => import('./pages/PhotosPage.tsx').then((m) => ({ de
 const ServersPage = lazy(() => import('./pages/ServersPage.tsx').then((m) => ({ default: m.ServersPage })))
 const SettingsPage = lazy(() => import('./pages/SettingsPage.tsx').then((m) => ({ default: m.SettingsPage })))
 const SubscriptionsPage = lazy(() => import('./pages/SubscriptionsPage.tsx').then((m) => ({ default: m.SubscriptionsPage })))
+const SubscriptionGroupsPage = lazy(() => import('./pages/SubscriptionGroupsPage.tsx'))
 const WorkbenchPage = lazy(() => import('./pages/WorkbenchPage.tsx').then((m) => ({ default: m.WorkbenchPage })))
 const DesktopPage = lazy(() => import('./pages/DesktopPage.tsx').then((m) => ({ default: m.DesktopPage })))
 const LingxiPage = lazy(() => import('./pages/LingxiPage.tsx').then((m) => ({ default: m.LingxiPage })))
@@ -249,6 +250,7 @@ export default function App() {
                 }
               />
               <Route path="/subscriptions" element={<RequireAuth><SubscriptionsPage /></RequireAuth>} />
+              <Route path="/subscriptions/routing" element={<RequireAuth><SubscriptionGroupsPage /></RequireAuth>} />
               <Route path="/lingxi" element={<RequireAuth><LingxiPage /></RequireAuth>} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

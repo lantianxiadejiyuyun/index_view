@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { ChevronRight, ListFilter } from 'lucide-react'
 import { Modal, btnGhost, btnPrimary, fieldClass, labelClass } from '../Modal.tsx'
 import { errorMessage } from '../../lib/api.ts'
 import { RuleImport } from './RuleImport.tsx'
 import { AIRulesAssistant } from './AIRulesAssistant.tsx'
 import { DraftPreview } from './DraftPreview.tsx'
+import { ProxyGroups } from './ProxyGroups.tsx'
+import { RoutingPresets } from './RoutingPresets.tsx'
+import type { ProxyGroup } from '../../lib/subscriptions.ts'
 import { SUBSCRIPTION_PROTOCOLS, relayNodeHint, relayNodeLabel, sourceNameExample, sourceNamePosition, sourceNameRuleFields, splitLines, splitRoutingRules, type ProfileInput, type SourceInput, type SourceNamePosition, type SubscriptionProfile, type SubscriptionRelayNode, type SubscriptionSource } from '../../lib/subscriptions.ts'
 
 const checkClass = 'flex items-center gap-2 text-sm text-fg/80'
@@ -94,7 +97,17 @@ export function ProfileEditor({ profile, sources, onSave, onClose }: {
   const [prefix, setPrefix] = useState(profile?.rules.name_prefix ?? '')
   const [sourcePosition, setSourcePosition] = useState<SourceNamePosition>(() => sourceNamePosition(profile?.rules ?? null))
   const [deduplicate, setDeduplicate] = useState(profile?.rules.deduplicate ?? true)
+  const [groups, setGroups] = useState<ProxyGroup[]>(profile?.rules.groups ?? [])
   const [routing, setRouting] = useState(profile?.rules.rules.join('\n') ?? 'MATCH,PROXY')
+  const renamePolicy = useCallback((oldName: string, newName: string) => {
+    setRouting(value => value.split('\n').map(line => {
+      const fields = line.split(',')
+      const target = fields[0]?.trim().toUpperCase() === 'MATCH' ? 1 : 2
+      if (fields[target]?.trim() !== oldName) return line
+      fields[target] = newName
+      return fields.join(',')
+    }).join('\n'))
+  }, [])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmClose, setConfirmClose] = useState(false)
@@ -115,6 +128,7 @@ export function ProfileEditor({ profile, sources, onSave, onClose }: {
       include: splitLines(include), exclude: splitLines(exclude),
       protocols: [...new Set([...protocols, ...customProtocols.split(/[,\r\n]+/).map((p) => p.trim().toLowerCase()).filter(Boolean)])],
       name_prefix: prefix, ...sourceNameRuleFields(sourcePosition), deduplicate,
+      ...(groups.length ? { groups } : {}),
       rules: routing.trim() ? splitRoutingRules(routing) : ['MATCH,PROXY'],
     },
   }
@@ -221,10 +235,22 @@ export function ProfileEditor({ profile, sources, onSave, onClose }: {
           </div>
           <label className={checkClass}><input type="checkbox" className="size-4 accent-brand-500" checked={deduplicate} onChange={(e) => setDeduplicate(e.target.checked)} />去除重复节点</label>
           </div></details>
+          <ProxyGroups groups={groups} onChange={setGroups} onRename={renamePolicy}
+            query={JSON.stringify({ source_ids: selected.filter(id => !missingIds.includes(id)), rules: {
+              ...input.rules, rules: ['MATCH,PROXY'], groups: groups.map(group => ({ name: group.name, members: [] })),
+            } })}
+            cacheVersion={JSON.stringify(selected.map(id => {
+              const source = sources.find(item => item.id === id)
+              return [source?.name, source?.last_success_at, source?.last_error]
+            }))} />
           </ProfileStep>
-          <ProfileStep sectionRef={routingSection} number={2} title="配置分流规则" hint="使用 AI 助手、导入 YAML，或直接编辑规则">
+          <ProfileStep sectionRef={routingSection} number={2} title="配置分流规则" hint="选择预设、使用 AI 助手、导入 YAML，或直接编辑规则">
+          <RoutingPresets rules={input.rules.rules} groupNames={groups.map(group => group.name)} onApply={next => {
+            setRouting(next.join('\n'))
+            return () => setRouting(routing)
+          }} />
           <AIRulesAssistant currentRules={input.rules.rules} onApply={(rules) => setRouting(rules.join('\n'))} />
-          <div><label htmlFor="subscription-profile-rules" className={labelClass}>自定义路由规则</label><textarea id="subscription-profile-rules" className={`${fieldClass} font-mono text-xs`} value={routing} onChange={(e) => setRouting(e.target.value)} rows={5} spellCheck={false} placeholder="MATCH,PROXY" /><p className={hintClass}>每行一条 Clash 规则，仅用于 YAML。留空使用 MATCH,PROXY；可使用 PROXY、DIRECT、REJECT。</p><RuleImport existingRuleCount={splitRoutingRules(routing).length} onApply={(rules) => setRouting(rules.join('\n'))} /></div>
+          <div><label htmlFor="subscription-profile-rules" className={labelClass}>自定义路由规则</label><textarea id="subscription-profile-rules" className={`${fieldClass} font-mono text-xs`} value={routing} onChange={(e) => setRouting(e.target.value)} rows={5} spellCheck={false} placeholder="MATCH,PROXY" /><p className={hintClass}>每行一条 Clash 规则，仅用于 YAML。可用策略为 {['PROXY', 'DIRECT', 'REJECT', ...groups.map(group => group.name)].join('、')}。留空使用 MATCH,PROXY。</p><RuleImport groupNames={groups.map(group => group.name)} existingRuleCount={splitRoutingRules(routing).length} onApply={(rules) => setRouting(rules.join('\n'))} /></div>
           </ProfileStep>
           <ProfileStep sectionRef={previewSection} number={3} title="检查规则与输出" hint="预览当前草稿，确认节点和规则是否符合预期">
           <DraftPreview input={input} missingSources={missingIds.length > 0} />

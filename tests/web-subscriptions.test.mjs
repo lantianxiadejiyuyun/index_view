@@ -4,10 +4,43 @@ import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
 
 const result = buildSync({
-  entryPoints: [fileURLToPath(new URL('../app/web/src/lib/subscriptions.ts', import.meta.url))],
+  stdin: {
+    contents: `export * from './subscriptions.ts'; export * from './node-directory.ts'`,
+    resolveDir: fileURLToPath(new URL('../app/web/src/lib/', import.meta.url)),
+  },
   bundle: true, write: false, platform: 'node', format: 'esm', target: 'es2022',
 })
 const helpers = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`)
+
+test('node categories index raw names and actual origins, canonicalize assigned aliases and retain unavailable members', () => {
+  const nodes = [
+    { id: 'a', aliases: ['alias'], type: 'ss', name: '[美国订阅] JP-01', origins: [
+      { source_id: 1, source_name: '美国订阅', name: 'ＪＰ-01' },
+      { source_id: 2, source_name: 'B', name: 'Mirror' },
+    ] },
+    { id: 'b', aliases: [], type: 'ss', name: 'business-plus', origins: [] },
+    { id: 'c', aliases: [], type: 'trojan', name: '🇫🇮 Edge' },
+  ]
+  const directory = helpers.buildNodeDirectory(nodes, [{ name: '办公', members: ['alias', 'a', 'missing'] }])
+  const find = (text, category, choice) => helpers.browseNodes(directory.catalog, text, category, choice).matches.map(item => item.node.id)
+  assert.deepEqual(find('日本  shadowsocks ｍｉｒｒｏｒ 办公', 'source', '2'), ['a'])
+  assert.deepEqual(find('', 'region', 'JP'), ['a'])
+  assert.deepEqual(find('business', 'region', '未识别地区'), ['b'])
+  assert.deepEqual(find('', 'region', 'FI'), ['c'])
+  assert.deepEqual(find('办公', 'assignment', '已分组'), ['a'])
+  assert.deepEqual(directory.members.get('办公').map(item => item.node.id), ['a', 'missing'])
+  assert.ok(!directory.catalog.some(item => item.node.id === 'missing'))
+  assert.deepEqual(find('直连', 'region', '内置策略'), ['DIRECT'])
+})
+
+test('renaming and removing a group update nested legacy group references without losing node and test settings', () => {
+  const legacy = { groups: ['Other', 'Old'], type: 'url-test', interval: 120, node_refs: [{ source_id: 5, name: 'node' }] }
+  const groups = [{ name: 'Parent', members: [], legacy }]
+  const renamed = helpers.updateGroupReferences(groups, 'Old', 'New')
+  assert.deepEqual(renamed[0].legacy, { ...legacy, groups: ['Other', 'New'] })
+  assert.deepEqual(helpers.updateGroupReferences(renamed, 'New')[0].legacy, { ...legacy, groups: ['Other'] })
+  assert.deepEqual(groups[0].legacy.groups, ['Other', 'Old'])
+})
 
 test('subscription usage distinguishes missing fields, zero usage, and unlimited traffic', () => {
   assert.deepEqual(helpers.usageSummary(null), { used: '未提供', total: '未提供', remaining: '未提供', ratio: null, exhausted: false })

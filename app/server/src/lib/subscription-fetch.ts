@@ -6,7 +6,8 @@ import { BlockList, isIP, type TcpNetConnectOpts } from 'node:net'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 
 const MAX_BYTES = 2 * 1024 * 1024
-const TIMEOUT_MS = 15_000
+const TIMEOUT_MS = 30_000
+export class TransientFetchError extends Error {}
 const forbidden = new BlockList()
 const forbiddenV6 = new BlockList()
 for (const [address, prefix] of [
@@ -42,7 +43,7 @@ export function validateSubscriptionUrl(value: unknown): string {
 }
 
 type FetchResult = { text: string; subscription_userinfo: string | null }
-type FetchOptions = { allowPrivate?: boolean; timeoutMs?: number; maxBytes?: number }
+type FetchOptions = { allowPrivate?: boolean; timeoutMs?: number; maxBytes?: number; onAttempt?: (count: number) => void }
 type RawResult = { status: number; headers: IncomingHttpHeaders; body: Buffer }
 
 async function requestOnce(url: URL, signal: AbortSignal, allowPrivate: boolean, maxBytes: number): Promise<RawResult> {
@@ -52,9 +53,10 @@ async function requestOnce(url: URL, signal: AbortSignal, allowPrivate: boolean,
   const addresses = literalFamily
     ? [{ address: hostname, family: literalFamily }]
     : await new Promise<LookupAddress[]>((resolve, reject) => {
-      const abort = () => reject(new Error('拉取超时'))
+      const abort = () => reject(new TransientFetchError('拉取超时'))
       signal.addEventListener('abort', abort, { once: true })
-      lookup(hostname, { all: true, verbatim: true }).then(resolve, () => reject(new Error('无法解析订阅服务器域名')))
+      lookup(hostname, { all: true, verbatim: true }).then(resolve, (error: NodeJS.ErrnoException) =>
+        reject(error.code === 'EAI_AGAIN' ? new TransientFetchError('订阅域名解析暂时失败') : new Error('无法解析订阅服务器域名')))
         .finally(() => signal.removeEventListener('abort', abort))
     })
   signal.throwIfAborted()
@@ -69,6 +71,7 @@ async function requestOnce(url: URL, signal: AbortSignal, allowPrivate: boolean,
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest
     const requestOptions: RequestOptions & Pick<TcpNetConnectOpts, 'autoSelectFamily' | 'autoSelectFamilyAttemptTimeout'> = {
       signal,
+      agent: false,
       autoSelectFamily: true,
       autoSelectFamilyAttemptTimeout: 250,
       lookup: (_hostname, options, callback) => {
@@ -90,7 +93,9 @@ async function requestOnce(url: URL, signal: AbortSignal, allowPrivate: boolean,
         return
       }
       if (status !== 200) {
-        reject(new Error(`上游返回 HTTP ${status}`))
+        const retryable = [502, 503, 504].includes(status) && !res.headers['retry-after']
+        const ErrorType = retryable ? TransientFetchError : Error
+        reject(new ErrorType(`上游返回 HTTP ${status}`))
         res.destroy()
         return
       }
@@ -109,23 +114,23 @@ async function requestOnce(url: URL, signal: AbortSignal, allowPrivate: boolean,
         } else chunks.push(chunk)
       })
       res.on('end', () => resolve({ status, headers: res.headers, body: Buffer.concat(chunks) }))
-      res.on('error', () => reject(new Error('订阅响应中断，请稍后重试')))
-      res.on('aborted', () => reject(new Error('订阅响应中断，请稍后重试')))
+      res.on('error', () => reject(new TransientFetchError('订阅响应中断，请稍后重试')))
+      res.on('aborted', () => reject(new TransientFetchError('订阅响应中断，请稍后重试')))
     })
     req.on('error', (error: NodeJS.ErrnoException & { errors?: NodeJS.ErrnoException[] }) => {
       // Happy Eyeballs may wrap individual failures in AggregateError. Inspect
       // codes only: original messages can contain addresses or URL credentials.
       const codes = new Set([error.code, ...(error.errors ?? []).map((item) => item.code)])
       if (signal.aborted || codes.has('ETIMEDOUT') || codes.has('ERR_SOCKET_CONNECTION_TIMEOUT')) {
-        reject(new Error('拉取超时，请检查服务器出口网络或稍后重试'))
+        reject(new TransientFetchError('拉取超时，请检查服务器出口网络或稍后重试'))
       } else if ([...codes].some((code) => code?.includes('CERT') || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE')) {
         reject(new Error('订阅服务器的 HTTPS 证书无效'))
       } else if (codes.has('ECONNRESET') || codes.has('EPIPE')) {
-        reject(new Error('订阅服务器重置了连接，请检查地址协议或稍后重试'))
+        reject(new TransientFetchError('订阅服务器重置了连接，请检查地址协议或稍后重试'))
       } else if (codes.has('ECONNREFUSED')) {
         reject(new Error('订阅服务器拒绝连接，请检查端口及上游服务状态'))
       } else if (codes.has('ENETUNREACH') || codes.has('EHOSTUNREACH')) {
-        reject(new Error('订阅服务器网络不可达，请检查服务器出口网络或 DNS 配置'))
+        reject(new TransientFetchError('订阅服务器网络不可达，请检查服务器出口网络或 DNS 配置'))
       } else if ([...codes].some((code) => code?.startsWith('ERR_SSL_') || code?.startsWith('ERR_TLS_'))) {
         reject(new Error('HTTPS 握手失败，请检查地址协议与服务器 TLS 配置'))
       } else reject(new Error('无法连接订阅服务器，请检查地址和网络'))
@@ -135,6 +140,20 @@ async function requestOnce(url: URL, signal: AbortSignal, allowPrivate: boolean,
 }
 
 export async function fetchSubscription(value: string, options: FetchOptions = {}): Promise<FetchResult> {
+  // A caller-supplied deadline is a total budget, not a per-retry timeout.
+  const retries = options.timeoutMs === undefined ? 2 : 0
+  for (let attempt = 0; ; attempt++) {
+    options.onAttempt?.(attempt + 1)
+    try {
+      return await fetchAttempt(value, options)
+    } catch (error) {
+      if (!(error instanceof TransientFetchError) || attempt >= retries) throw error
+      await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt))
+    }
+  }
+}
+
+async function fetchAttempt(value: string, options: FetchOptions): Promise<FetchResult> {
   const allowPrivate = options.allowPrivate ?? process.env.SUBSCRIPTIONS_ALLOW_PRIVATE_NETWORK === 'true'
   const maxBytes = options.maxBytes ?? MAX_BYTES
   const signal = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS)

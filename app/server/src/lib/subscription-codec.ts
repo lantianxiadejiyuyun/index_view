@@ -1,7 +1,9 @@
 import { isIP } from 'node:net'
+import { createHash } from 'node:crypto'
+import { subscriptionUsageGroup } from './subscription-usage-group.js'
 import { domainToASCII } from 'node:url'
 import { isAlias, isScalar, parseDocument, stringify, visit } from 'yaml'
-import type { ParsedSubscription, ProxyNode, SubscriptionInput, SubscriptionOutput, SubscriptionRules, SubscriptionUsage } from './subscription-types.js'
+import type { ParsedSubscription, ProxyGroup, ProxyNode, SubscriptionInput, SubscriptionOutput, SubscriptionRules, SubscriptionUsage } from './subscription-types.js'
 
 // Share-URI mappings follow the originating implementations/specifications:
 // https://shadowsocks.org/doc/sip002.html
@@ -324,15 +326,16 @@ export function parseSubscriptionUsage(header: string | null): SubscriptionUsage
   return { upload: fields.get('upload') ?? null, download: fields.get('download') ?? null, total: fields.get('total') ?? null, expires_at: expires === null ? null : expires * 1000 }
 }
 
-export function normalizeRoutingRule(value: string, index: number, last: number): string {
+const ROUTING_POLICIES = new Set(['PROXY', 'DIRECT', 'REJECT'])
+export function normalizeRoutingRule(value: string, index: number, last: number, policies = ROUTING_POLICIES): string {
   const parts = value.split(',').map(item => item.trim())
   const type = parts[0]!.toUpperCase()
   const invalid = () => fail(`第 ${index + 1} 条路由规则无效；请检查类型、匹配值、策略和附加参数`)
   if (type === 'MATCH') {
-    if (parts.length !== 2 || index !== last || !['PROXY', 'DIRECT', 'REJECT'].includes(parts[1]!)) return invalid()
+    if (parts.length !== 2 || index !== last || !policies.has(parts[1]!)) return invalid()
     return `MATCH,${parts[1]}`
   }
-  if (parts.length < 3 || parts.length > 4 || !['PROXY', 'DIRECT', 'REJECT'].includes(parts[2]!)) return invalid()
+  if (parts.length < 3 || parts.length > 4 || !policies.has(parts[2]!)) return invalid()
   const match = parts[1]!
   if (!match || CONTROL.test(match)) return invalid()
   const cidr = ['IP-CIDR', 'IP-CIDR6', 'SRC-IP-CIDR'].includes(type)
@@ -361,10 +364,73 @@ export function normalizeRoutingRule(value: string, index: number, last: number)
   parts[0] = type
   return parts.join(',')
 }
+export function proxyGroupName(value: unknown): string {
+  const name = requiredText(value, 100).trim()
+  if (!name || name.includes(',') || BUILTINS.has(name)) fail('分组名称不能为空、含逗号或与内置策略同名')
+  return name
+}
+function normalizeGroups(value: unknown): ProxyGroup[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 100) fail('每份配置最多支持 100 个代理分组')
+  const names = new Set<string>()
+  let memberCount = 0
+  const groups = value.map(group => {
+    if (!record(group)) fail('分组格式无效')
+    const name = proxyGroupName(group.name)
+    if (names.has(name)) fail('分组名称不能重复')
+    names.add(name)
+    // Earlier releases persisted keyword filters and source/name references instead of member IDs.
+    const oldFormat = group.members === undefined && Array.isArray(group.node_refs)
+    const legacy = oldFormat ? readLegacyPolicy(group) : group.legacy === undefined ? undefined : readLegacyPolicy(group.legacy)
+    const members = oldFormat ? [] : group.members
+    if (!Array.isArray(members) || (memberCount += members.length + (legacy?.node_refs.length ?? 0)) > 50000) fail('分组成员格式无效或数量过多')
+    for (const id of members) {
+      if (typeof id !== 'string' || (id !== 'DIRECT' && !/^[A-Za-z0-9_-]{43}$/.test(id))) fail('分组节点标识无效')
+    }
+    return { name, members: [...new Set<string>(members)], ...(legacy ? { legacy } : {}) }
+  })
+  const byName = new Map(groups.map(group => [group.name, group]))
+  const visited = new Set<string>(), visiting = new Set<string>()
+  function checkReferences(name: string) {
+    if (visited.has(name)) return
+    const group = byName.get(name)
+    if (!group || visiting.has(name)) fail('代理分组引用不存在或形成循环')
+    visiting.add(name)
+    group.legacy?.groups.forEach(checkReferences)
+    visiting.delete(name)
+    visited.add(name)
+  }
+  groups.forEach(group => checkReferences(group.name))
+  return groups
+}
+
+function readLegacyPolicy(value: unknown): NonNullable<ProxyGroup['legacy']> {
+  if (!record(value)) fail('旧版策略组格式无效')
+  const { type, direct, url, node_refs } = value
+  if (type !== 'select' && type !== 'url-test' && type !== 'fallback' && type !== 'load-balance') fail('旧版策略组类型无效')
+  if (typeof direct !== 'boolean' || (direct && type !== 'select')) fail('旧版策略组 DIRECT 设置无效')
+  if (url !== null && (typeof url !== 'string' || !URL.canParse(url) || !/^https?:\/\//i.test(url) || new URL(url).username || new URL(url).password)) fail('旧版策略组测速地址无效')
+  const strings = (list: unknown, limit: number) => {
+    if (!Array.isArray(list) || list.length > limit) fail('旧版策略组列表无效')
+    return list.map(item => requiredText(item, 100))
+  }
+  const integer = (n: unknown, min: number, max: number) => {
+    if (n === null) return null
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < min || n > max) fail('旧版策略组测速参数无效')
+    return n
+  }
+  if (!Array.isArray(node_refs) || node_refs.length > 2000) fail('旧版策略组节点引用无效')
+  const refs = node_refs.map(ref => {
+    if (!record(ref) || typeof ref.source_id !== 'number' || !Number.isSafeInteger(ref.source_id) || ref.source_id < 1) fail('旧版策略组来源引用无效')
+    return { source_id: ref.source_id, name: requiredText(ref.name, 1000) }
+  })
+  return { type, direct, url, include: strings(value.include, 50), exclude: strings(value.exclude, 50),
+    node_refs: refs, groups: strings(value.groups, 32), interval: integer(value.interval, 30, 86400), tolerance: integer(value.tolerance, 0, 65535) }
+}
 export function normalizeSubscriptionRules(input: unknown): SubscriptionRules {
   if (input === undefined) input = {}
   if (!record(input) || ![Object.prototype, null].includes(Object.getPrototypeOf(input))) fail('封装规则必须是对象')
-  const allowed = new Set(['include', 'exclude', 'protocols', 'name_prefix', 'prepend_source', 'append_source', 'deduplicate', 'rules'])
+  const allowed = new Set(['include', 'exclude', 'protocols', 'name_prefix', 'prepend_source', 'append_source', 'deduplicate', 'rules', 'groups'])
   if (Object.keys(input).some(key => !allowed.has(key))) fail('封装规则含未知字段')
   const list = (key: string, fallback: string[], max: number): string[] => {
     const value = input[key]
@@ -381,7 +447,9 @@ export function normalizeSubscriptionRules(input: unknown): SubscriptionRules {
   const protocols = list('protocols', [], 64).map(item => item.toLowerCase() === 'hy2' ? 'hysteria2' : item.toLowerCase())
   if (protocols.some(item => !/^[a-z][a-z0-9-]{0,31}$/.test(item))) fail('协议筛选值无效')
   const rules = list('rules', ['MATCH,PROXY'], 1000)
-  if (!rules.length || !/^MATCH,/i.test(rules.at(-1)!)) fail('路由规则必须以 MATCH,PROXY、MATCH,DIRECT 或 MATCH,REJECT 结尾')
+  if (!rules.length || !/^MATCH,/i.test(rules.at(-1)!)) fail('路由规则必须以 MATCH 兜底规则结尾')
+  const groups = normalizeGroups(input.groups)
+  const policies = new Set([...ROUTING_POLICIES, ...groups.map(group => group.name)])
   const prependSource = flag('prepend_source', false)
   const appendSource = flag('append_source', false)
   if (prependSource && appendSource) fail('来源名称不能同时前置和后置，请只选择一种位置')
@@ -389,7 +457,8 @@ export function normalizeSubscriptionRules(input: unknown): SubscriptionRules {
     include: list('include', [], 100), exclude: list('exclude', [], 100), protocols: [...new Set(protocols)],
     name_prefix: input.name_prefix === undefined ? '' : textValue(input.name_prefix, 100),
     prepend_source: prependSource, append_source: appendSource, deduplicate: flag('deduplicate', true),
-    rules: rules.map((rule, index) => normalizeRoutingRule(rule, index, rules.length - 1)),
+    ...(groups.length ? { groups } : {}),
+    rules: rules.map((rule, index) => normalizeRoutingRule(rule, index, rules.length - 1, policies)),
   }
 }
 
@@ -492,14 +561,12 @@ function toLink(node: ProxyNode): string {
   return `${node.type}://${auth}@${endpoint(node)}${q.size ? '?' + q.toString() : ''}${suffix}`
 }
 
-export function buildSubscriptionOutput(inputs: SubscriptionInput[], rules: SubscriptionRules, format: 'clash' | 'links' | 'base64'): SubscriptionOutput {
-  const settings = normalizeSubscriptionRules(rules)
-  if (!['clash', 'links', 'base64'].includes(format)) fail('导出格式不受支持')
+function resolveNodes(inputs: SubscriptionInput[], settings: SubscriptionRules) {
   if (!Array.isArray(inputs) || inputs.length > 100) fail('订阅来源数量无效')
   const warnings: string[] = []
-  type Entry = { node: ProxyNode; source: number; original: string; removed: boolean }
+  type Entry = { node: ProxyNode; source: number; members: { id: string; source: number; name: string }[]; removed: boolean }
   const entries: Entry[] = []
-  const names = new Set(BUILTINS)
+  const names = new Set([...BUILTINS, ...(settings.groups ?? []).map(group => group.name)])
   const maps = new Map<number, Map<string, Entry | null>>()
   const unique = new Map<string, Entry>()
   let total = 0
@@ -509,6 +576,13 @@ export function buildSubscriptionOutput(inputs: SubscriptionInput[], rules: Subs
     const sourceName = textValue(input.name, 100)
     const map = new Map<string, Entry | null>()
     maps.set(source, map)
+    const seenNames = new Set<string>()
+    const duplicateNames = new Set<string>()
+    for (const raw of input.proxies) {
+      if (seenNames.has(raw.name)) duplicateNames.add(raw.name)
+      seenNames.add(raw.name)
+    }
+    const occurrences = new Map<string, number>()
     for (const raw of input.proxies) {
       if (++total > MAX_PROXIES) fail('合并节点不能超过 5000 个')
       const node = nodeValue(cloneTree(raw), total - 1)
@@ -519,6 +593,12 @@ export function buildSubscriptionOutput(inputs: SubscriptionInput[], rules: Subs
       const { name: _name, ...fields } = node
       // A dialer reference is source-local; otherwise equal nodes in different sources may route differently.
       const identity = canonical(fields) + (node['dialer-proxy'] === undefined || node['dialer-proxy'] === 'DIRECT' ? '' : `@${source}`)
+      // Bind membership to the upstream source and name, independently of output naming and order.
+      // Use connection fields to distinguish same-name siblings, even if the source reorders them.
+      const key = JSON.stringify([input.id, name, duplicateNames.has(name) ? canonical(fields) : ''])
+      const occurrence = occurrences.get(key) ?? 0
+      occurrences.set(key, occurrence + 1)
+      const id = createHash('sha256').update(key).update(`:${occurrence}`).digest('base64url')
       let entry = settings.deduplicate ? unique.get(identity) : undefined
       if (!entry) {
         const base = (settings.prepend_source ? `[${sourceName}] ` : '') + settings.name_prefix + name + (settings.append_source ? ` [${sourceName}]` : '')
@@ -527,10 +607,11 @@ export function buildSubscriptionOutput(inputs: SubscriptionInput[], rules: Subs
         while (names.has(candidate)) candidate = `${base} (${suffix++})`
         names.add(candidate)
         node.name = candidate
-        entry = { node, source, original: name, removed: false }
+        entry = { node, source, members: [], removed: false }
         unique.set(identity, entry)
         entries.push(entry)
       }
+      entry.members.push({ id, source, name })
       if (map.has(name) && map.get(name) !== entry) map.set(name, null)
       else if (!map.has(name)) map.set(name, entry)
     }
@@ -558,10 +639,59 @@ export function buildSubscriptionOutput(inputs: SubscriptionInput[], rules: Subs
     for (const item of path) resolved.add(item)
   }
   for (const [entry, target] of dependencies) if (!entry.removed) entry.node['dialer-proxy'] = target.node.name
-  const proxies = entries.filter(entry => !entry.removed).map(entry => entry.node)
+  const sourceMaps = new Map(inputs.map((input, index) => [input.id, maps.get(index)!]))
+  return { entries: entries.filter(entry => !entry.removed), warnings, sourceMaps }
+}
+
+export function subscriptionGroupNodes(inputs: SubscriptionInput[], settings: SubscriptionRules) {
+  return resolveNodes(inputs, settings).entries.map(({ node, members }) => ({
+    id: members[0]!.id, aliases: members.slice(1).map(member => member.id), name: node.name, type: node.type,
+    origins: members.map(({ source, name }) => ({ source_id: inputs[source]!.id, source_name: inputs[source]!.name, name })),
+  }))
+}
+
+export function buildSubscriptionOutput(inputs: SubscriptionInput[], rules: SubscriptionRules, format: 'clash' | 'links' | 'base64'): SubscriptionOutput {
+  const settings = normalizeSubscriptionRules(rules)
+  if (!['clash', 'links', 'base64'].includes(format)) fail('导出格式不受支持')
+  const { entries, warnings, sourceMaps } = resolveNodes(inputs, settings)
+  const proxies = entries.map(entry => entry.node)
   if (!proxies.length) fail('筛选后没有可导出的节点')
   if (format === 'clash') {
-    const content = stringify({ 'mixed-port': 7890, 'allow-lan': false, mode: 'rule', 'log-level': 'info', proxies, 'proxy-groups': [{ name: 'PROXY', type: 'select', proxies: [...proxies.map(node => node.name), 'DIRECT'] }], rules: settings.rules }, { lineWidth: 0, aliasDuplicateObjects: false })
+    const namesById = new Map<string, string>([['DIRECT', 'DIRECT']])
+    for (const { node, members } of entries) for (const member of members) namesById.set(member.id, node.name)
+    const groups = (settings.groups ?? []).map(group => {
+      const names = group.members.map(id => namesById.get(id)).filter((name): name is string => name !== undefined)
+      if (names.length < group.members.length) warnings.push(`分组「${group.name}」有 ${group.members.length - names.length} 个成员当前不可用`)
+      const policy = group.legacy
+      if (policy) {
+        for (const ref of policy.node_refs) {
+          const entry = sourceMaps.get(ref.source_id)?.get(ref.name)
+          if (entry && !entry.removed) names.push(entry.node.name)
+          else warnings.push(`分组「${group.name}」有不可用的旧版节点引用`)
+        }
+        const include = policy.include.map(word => word.toLowerCase()), exclude = policy.exclude.map(word => word.toLowerCase())
+        for (const node of proxies) {
+          const name = node.name.toLowerCase()
+          if ((!include.length && !policy.node_refs.length) || (include.some(word => name.includes(word)) && !exclude.some(word => name.includes(word)))) names.push(node.name)
+        }
+        names.push(...policy.groups)
+        if (policy.direct) names.push('DIRECT')
+      }
+      if (!names.length) warnings.push(`分组「${group.name}」暂无可用成员，使用 REJECT`)
+      return { name: group.name, type: policy?.type ?? 'select', proxies: names.length ? [...new Set(names)] : ['REJECT'],
+        ...(policy?.url ? { url: policy.url } : {}), ...(policy?.interval ? { interval: policy.interval } : {}),
+        ...(policy?.tolerance != null ? { tolerance: policy.tolerance } : {}) }
+    })
+    const primary = { name: 'PROXY', type: 'select', proxies: [...proxies.map(node => node.name), 'DIRECT', ...groups.map(group => group.name)] }
+    const proxyGroups: { name: string; type: string; proxies: string[]; hidden?: boolean }[] = [primary, ...groups]
+    const usage = subscriptionUsageGroup(inputs, primary.proxies)
+    if (usage) {
+      const members = usage.sources.flatMap(source => source.fields.map(field => field.member))
+      proxyGroups.unshift({ name: usage.name, type: 'select', proxies: members })
+      // A display label must resolve to a valid policy even if a client selects it in global mode.
+      for (const name of members) proxyGroups.push({ name, type: 'select', proxies: ['PROXY'], hidden: true })
+    }
+    const content = stringify({ 'mixed-port': 7890, 'allow-lan': false, mode: 'rule', 'log-level': 'info', proxies, 'proxy-groups': proxyGroups, rules: settings.rules }, { lineWidth: 0, aliasDuplicateObjects: false })
     return { content, content_type: 'text/yaml; charset=utf-8', proxy_count: proxies.length, warnings }
   }
   const links: string[] = []
@@ -573,6 +703,7 @@ export function buildSubscriptionOutput(inputs: SubscriptionInput[], rules: Subs
     } catch (error) { warn(warnings, index, error, '导出') }
   })
   if (!links.length) fail('没有可无损导出为通用链接的节点，请使用 Clash/Mihomo YAML')
+  if (settings.groups?.length) warnings.push('代理分组仅包含在 Clash/Mihomo YAML 中。')
   if (implicitUdp) warnings.push('部分节点未显式设置 UDP；通用链接不携带客户端 UDP 开关，重新导入时默认启用 UDP。需要保持 Mihomo 默认关闭行为时请使用 YAML。')
   if (settings.rules.length !== 1 || settings.rules[0] !== 'MATCH,PROXY') warnings.push('通用链接仅包含节点；路由规则只能通过 Clash/Mihomo YAML 导出。')
   const content = links.join('\n') + '\n'

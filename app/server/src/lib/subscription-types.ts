@@ -12,7 +12,16 @@ export type ProxyNode = Record<string, unknown> & {
   port: number
 }
 
+export type SubscriptionFetchRecord = {
+  finished_at: number
+  duration_ms: number
+  attempts: number | null
+  error: string | null
+  transient: boolean
+}
+
 export type SubscriptionSource = {
+  fetch_history: SubscriptionFetchRecord[]
   id: number
   name: string
   url: string
@@ -46,7 +55,14 @@ export type SubscriptionRelayNode = {
   relay_connected: boolean
 }
 
+export type LegacyGroupPolicy = {
+  type: 'select' | 'url-test' | 'fallback' | 'load-balance'
+  include: string[]; exclude: string[]; node_refs: { source_id: number; name: string }[]
+  groups: string[]; direct: boolean; url: string | null; interval: number | null; tolerance: number | null
+}
+export type ProxyGroup = { name: string; members: string[]; legacy?: LegacyGroupPolicy }
 export type SubscriptionRules = {
+  groups?: ProxyGroup[]
   include: string[]
   exclude: string[]
   protocols: string[]
@@ -70,7 +86,7 @@ export type SubscriptionProfile = {
 }
 
 export type ParsedSubscription = { proxies: ProxyNode[]; warnings: string[] }
-export type SubscriptionInput = { id: number; name: string; proxies: ProxyNode[] }
+export type SubscriptionInput = { id: number; name: string; proxies: ProxyNode[]; usage?: SubscriptionUsage | null }
 export type SubscriptionOutput = {
   content: string
   content_type: string

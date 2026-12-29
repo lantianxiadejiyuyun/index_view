@@ -16,7 +16,7 @@ const SIZES = {
   sm: 'max-w-sm',
   md: 'max-w-lg',
   wide: 'max-w-3xl',
-  editor: 'max-w-6xl',
+  editor: 'max-w-[88rem]',
 } as const
 
 // Only the top dialog handles keys; background scrolling stays locked until all dialogs close.

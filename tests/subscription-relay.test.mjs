@@ -37,7 +37,7 @@ before(async () => {
         export const ENV_AGENT_TOKEN = 'shared-enrollment-only', ENV_JWT_SECRET = 'relay-fixture-test-jwt';
         export function ensureDirs() { mkdirSync(${JSON.stringify(workspace)}, { recursive: true }); }
       ` : `
-        export { validateSubscriptionUrl, isPublicSubscriptionAddress } from ${JSON.stringify(path.join(serverRoot, 'src/lib/subscription-fetch.ts'))};
+        export { validateSubscriptionUrl, isPublicSubscriptionAddress, TransientFetchError } from ${JSON.stringify(path.join(serverRoot, 'src/lib/subscription-fetch.ts'))};
         export async function fetchSubscription() { throw new Error('DIRECT_FETCH_MUST_NOT_RUN'); }
       ` }))
     } }],
@@ -114,7 +114,7 @@ async function cachedSource() {
 }
 
 test('current schema preserves direct fetching defaults and relay metadata without node secrets', async () => {
-  assert.equal(h.sql.get('PRAGMA user_version').user_version, 17)
+  assert.equal(h.sql.get('PRAGMA user_version').user_version, 19)
   const direct = await source({ fetch_agent_id: null })
   assert.equal(direct.fetch_agent_id, null)
   assert.equal(direct.fetch_agent_name, null)
@@ -313,7 +313,7 @@ test('expired queued and leased work retains cache, ignores late writes and sche
     const expired = row(created.id)
     assert.equal(expired.proxies_json, cached)
     assert.match(expired.last_error, /时限/)
-    assert.ok(expired.next_fetch_at > Date.now() + 3_599_000)
+    assert.equal(expired.next_fetch_at - expired.updated_at, (lease ? 10 : 5) * 60_000)
     assert.equal(jobs().length, 0)
   }
 })
@@ -329,6 +329,40 @@ test('old and offline agents return actionable errors; versioned polling enables
   h.sql.run('UPDATE agent_nodes SET relay_seen_at = 1 WHERE id = ?', legacy.id)
   assert.match((await refresh(created.id)).last_error, /未在线/)
   assert.equal(row(created.id).proxy_count, 1)
+})
+
+test('temporary relay failures back off, preserve good data and never accelerate permanent failures', async () => {
+  const created = await cachedSource()
+  const cached = row(created.id)
+  async function fail(fields) {
+    await refresh(created.id)
+    const job = await poll()
+    const response = await agent('result', { job_id: job.id, ...fields, error: 'secret-from-probe' })
+    assert.equal((await response.json()).accepted, true)
+    const stored = row(created.id)
+    assert.equal(stored.proxies_json, cached.proxies_json)
+    assert.equal(stored.usage_json, cached.usage_json)
+    assert.equal(stored.fetch_history_json.includes('secret-from-probe'), false)
+    return (stored.next_fetch_at - stored.updated_at) / 60_000
+  }
+  for (const delay of [5, 10, 20, 40, 60, 60]) {
+    assert.equal(await fail({ error_code: 'CONNECTION_RESET', attempts: 3 }), delay)
+  }
+  const [latest] = JSON.parse(row(created.id).fetch_history_json)
+  assert.equal(latest.attempts, 3)
+  assert.ok(latest.duration_ms >= 0)
+  assert.match(latest.error, /重置/)
+  assert.equal(await fail({ error_code: 'HTTP_ERROR', http_status: 403, attempts: 1 }), 60)
+  assert.equal(await fail({ error_code: 'HTTP_ERROR', http_status: 503, retry_after: true }), 60)
+  assert.equal(await fail({ error_code: 'HTTP_ERROR', http_status: 503, attempts: 3 }), 5)
+  await refresh(created.id)
+  assert.equal((await result(await poll(), { attempts: 2 })).accepted, true)
+  assert.equal(await fail({ error_code: 'TIMEOUT', attempts: 3 }), 5)
+  const history = (await (await request('')).json()).sources[0].fetch_history
+  assert.equal(history.length, 10)
+  assert.equal(history[1].attempts, 2)
+  assert.equal(history[1].error, null)
+  assert.ok(history[0].finished_at > history[1].finished_at)
 })
 
 test('scheduled tasks use the configured relay; paused sources still permit explicit refresh', async () => {
@@ -355,7 +389,7 @@ test('malformed, oversized and forged results cannot modify cached state or cons
     { content_base64: Buffer.alloc(2 * 1024 * 1024 + 1).toString('base64') },
     { subscription_userinfo: 'x'.repeat(1025) }, { subscription_userinfo: 'total=10\r\nInjected: true' },
     { error_code: 'SECRET_RAW_ERROR' }, { error_code: 'TIMEOUT', content_base64: encoded() },
-    { http_status: 900 }, { job_id: '../invalid' },
+    { http_status: 900 }, { job_id: '../invalid' }, { attempts: '3' }, { attempts: 4 }, { attempts: -1 }, { attempts: 0 }, { retry_after: 'secret' },
   ]
   for (const fields of malformed) {
     const response = await agent('result', { job_id: job.id, content_base64: encoded(), ...fields })
@@ -382,6 +416,7 @@ test('upstream errors and parser failures preserve cache and never echo probe-su
     assert.equal(row(created.id).proxies_json, cached)
     assert.equal(row(created.id).last_error.includes('probe-secret'), false)
     assert.ok(row(created.id).last_error)
+    if (error_code === 'HTTP_ERROR') assert.match(row(created.id).last_error, /HTTP 503/)
   }
   await refresh(created.id)
   assert.equal((await result(await poll(), { content_base64: Buffer.from('<html>secret-token-and-password</html>').toString('base64') })).accepted, true)

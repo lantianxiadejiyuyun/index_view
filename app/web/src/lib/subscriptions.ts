@@ -8,6 +8,13 @@ export type SubscriptionUsage = {
 }
 
 export type SubscriptionSource = {
+  fetch_history?: Array<{
+    finished_at: number
+    duration_ms: number
+    attempts: number | null
+    error: string | null
+    transient: boolean
+  }>
   id: number
   name: string
   url: string
@@ -29,7 +36,25 @@ export type SubscriptionSource = {
   updated_at: number
 }
 
+export type ProxyGroup = { name: string; members: string[]; legacy?: { groups: string[] } }
+
+export function updateGroupReferences(groups: ProxyGroup[], oldName: string, newName?: string): ProxyGroup[] {
+  return groups.map(group => {
+    if (!group.legacy?.groups.includes(oldName)) return group
+    const refs = newName ? group.legacy.groups.map(name => name === oldName ? newName : name) : group.legacy.groups.filter(name => name !== oldName)
+    return { ...group, legacy: { ...group.legacy, groups: refs } }
+  })
+}
+export type GroupNode = {
+  id: string; aliases: string[]; name: string; type: string
+  origins?: { source_id: number; source_name: string; name: string }[]
+}
+export type UsageGroup = {
+  name: string
+  sources: { id: number; name: string; fields: { label: string; value: string }[] }[]
+}
 export type SubscriptionRules = {
+  groups?: ProxyGroup[]
   include: string[]
   exclude: string[]
   protocols: string[]
@@ -82,8 +107,10 @@ export type SubscriptionFormat = 'clash' | 'links' | 'base64'
 export type SourceNamePosition = 'prepend' | 'append' | 'none'
 export const RULE_IMPORT_MAX_BYTES = 1024 * 1024
 export const RULE_IMPORT_POLICIES = ['PROXY', 'DIRECT', 'REJECT'] as const
-export type RuleImportPolicy = typeof RULE_IMPORT_POLICIES[number]
-export type RuleImportInput = { content: string; policy_map?: Record<string, RuleImportPolicy>; default_policy?: RuleImportPolicy }
+export type RoutingPresetSummary = { id: number; name: string }
+export type RoutingPreset = RoutingPresetSummary & { rules: string[] }
+export type RuleImportPolicy = string
+export type RuleImportInput = { content: string; group_names?: string[]; policy_map?: Record<string, RuleImportPolicy>; default_policy?: RuleImportPolicy }
 export type RuleImportResult = {
   format: 'clash' | 'list' | 'payload' | 'text' | 'unknown'
   rules: string[]
@@ -106,6 +133,7 @@ export type SubscriptionAISettingsInput = Pick<SubscriptionAISettings, 'provider
   clear_api_key?: boolean
 }
 export type SubscriptionAIInput = { prompt: string; current_rules?: string[] }
+export type AIRoutingConditions = { conditions: string[]; summary: string }
 export type SubscriptionAIResult = {
   rules: string[]
   summary: string
@@ -139,6 +167,16 @@ const write = (method: string, body?: unknown): RequestInit => ({
 
 export const subscriptions = {
   list: (signal?: AbortSignal) => api<SubscriptionSnapshot>(ROOT, {}, { signal }),
+  routingPresets: (signal?: AbortSignal) =>
+    api<{ presets: RoutingPresetSummary[] }>(`${ROOT}/rules/presets`, {}, { signal }),
+  routingPreset: (id: number, signal?: AbortSignal) =>
+    api<{ preset: RoutingPreset }>(`${ROOT}/rules/presets/${id}`, {}, { signal }),
+  saveRoutingPreset: (name: string, rules: string[], group_names: string[]) =>
+    api<{ preset: RoutingPresetSummary }>(`${ROOT}/rules/presets`, write('POST', { name, rules, group_names })),
+  deleteRoutingPreset: (id: number) =>
+    api<{ ok: boolean }>(`${ROOT}/rules/presets/${id}`, write('DELETE')),
+  groupNodes: (input: Pick<ProfileInput, 'source_ids' | 'rules'>, signal?: AbortSignal) =>
+    api<{ nodes: GroupNode[]; usage_group: UsageGroup | null }>(`${ROOT}/profiles/group-nodes`, write('POST', input), { signal }),
   importRules: (input: RuleImportInput, signal?: AbortSignal) =>
     api<RuleImportResult>(`${ROOT}/rules/import`, write('POST', input), { signal }),
   aiSettings: (signal?: AbortSignal) => api<{ settings: SubscriptionAISettings }>(`${ROOT}/ai/settings`, {}, { signal }),
@@ -147,6 +185,8 @@ export const subscriptions = {
   testAI: (signal?: AbortSignal) => aiRequest<{ ok: boolean; model: string; message: string }>(`${ROOT}/ai/test`, {}, signal),
   generateRules: (input: SubscriptionAIInput, signal?: AbortSignal) =>
     aiRequest<SubscriptionAIResult>(`${ROOT}/ai/generate`, subscriptionAIPayload(input), signal),
+  generateConditions: (prompt: string, signal?: AbortSignal) =>
+    aiRequest<AIRoutingConditions>(`${ROOT}/ai/conditions`, { prompt: prompt.trim() }, signal),
   saveSource: (id: number | null, input: SourceInput, signal?: AbortSignal) =>
     api<{ source: SubscriptionSource }>(`${ROOT}/sources${id === null ? '' : `/${id}`}`, write(id === null ? 'POST' : 'PUT', input), { signal }),
   removeSource: (id: number, signal?: AbortSignal) =>
@@ -155,8 +195,10 @@ export const subscriptions = {
     api<{ source: SubscriptionSource }>(`${ROOT}/sources/${id}/refresh`, write('POST'), { signal }),
   refreshAll: (signal?: AbortSignal) =>
     api<{ sources: SubscriptionSource[] }>(`${ROOT}/refresh`, write('POST'), { signal }),
-  saveProfile: (id: number | null, input: ProfileInput, signal?: AbortSignal) =>
+  saveProfile: (id: number | null, input: Partial<ProfileInput> & { expected_updated_at?: number }, signal?: AbortSignal) =>
     api<{ profile: SubscriptionProfile }>(`${ROOT}/profiles${id === null ? '' : `/${id}`}`, write(id === null ? 'POST' : 'PUT', input), { signal }),
+  saveGroupRules: (profile: SubscriptionProfile, rules: SubscriptionRules) =>
+    api<{ profile: SubscriptionProfile }>(`${ROOT}/profiles/${profile.id}`, write('PUT', { rules, expected_updated_at: profile.updated_at })),
   removeProfile: (id: number, signal?: AbortSignal) =>
     api<{ ok: boolean }>(`${ROOT}/profiles/${id}`, write('DELETE'), { signal }),
   rotateToken: (id: number, signal?: AbortSignal) =>

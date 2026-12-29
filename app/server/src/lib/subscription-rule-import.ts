@@ -1,8 +1,8 @@
 import { isIP } from 'node:net'
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, visit } from 'yaml'
-import { normalizeRoutingRule } from './subscription-codec.js'
+import { normalizeRoutingRule, proxyGroupName } from './subscription-codec.js'
 
-type Policy = 'PROXY' | 'DIRECT' | 'REJECT'
+type Policy = string
 type Position = { line?: number; column?: number }
 type Diagnostic = Position & { level: 'error' | 'warning' | 'info'; code: string; message: string }
 export type SubscriptionRuleImport = {
@@ -55,9 +55,15 @@ export function importSubscriptionRules(input: unknown): SubscriptionRuleImport 
     diagnostic('error', 'EMPTY_CONTENT', '规则文件内容为空。')
     return finish()
   }
+  const targets = new Set(POLICIES)
+  if (input.group_names !== undefined) {
+    if (!Array.isArray(input.group_names) || input.group_names.length > 100) diagnostic('error', 'INVALID_GROUPS', '可用分组必须为最多 100 项的名称列表。')
+    else try { for (const name of input.group_names) targets.add(proxyGroupName(name)) }
+    catch { diagnostic('error', 'INVALID_GROUPS', '可用分组包含无效名称。') }
+  }
   let defaultPolicy: Policy = 'PROXY'
   if (input.default_policy !== undefined) {
-    if (typeof input.default_policy !== 'string' || !POLICIES.has(input.default_policy)) diagnostic('error', 'INVALID_DEFAULT_POLICY', '默认策略必须为 PROXY、DIRECT 或 REJECT。')
+    if (typeof input.default_policy !== 'string' || !targets.has(input.default_policy)) diagnostic('error', 'INVALID_DEFAULT_POLICY', '请选择有效的默认策略或代理分组。')
     else defaultPolicy = input.default_policy as Policy
   }
   const mappings = new Map<string, Policy>()
@@ -66,8 +72,8 @@ export function importSubscriptionRules(input: unknown): SubscriptionRuleImport 
     else for (const [name, target] of Object.entries(input.policy_map)) {
       if (!name.trim() || name !== name.trim() || name.length > 256 || CONTROL.test(name) || FORBIDDEN_KEYS.has(name)) {
         diagnostic('error', 'INVALID_POLICY_NAME', '策略映射包含空白、过长或不安全的策略名称。')
-      } else if (typeof target !== 'string' || !POLICIES.has(target)) {
-        diagnostic('error', 'INVALID_POLICY_TARGET', '策略映射的目标必须为 PROXY、DIRECT 或 REJECT。')
+      } else if (typeof target !== 'string' || !targets.has(target)) {
+        diagnostic('error', 'INVALID_POLICY_TARGET', '请选择有效的目标策略或代理分组。')
       } else if (POLICIES.has(name)) {
         if (name !== target) diagnostic('warning', 'BUILTIN_POLICY_PRESERVED', `内置策略 ${name} 保持原义，忽略对它的重映射。`)
       } else mappings.set(name, target as Policy)
@@ -159,12 +165,12 @@ export function importSubscriptionRules(input: unknown): SubscriptionRuleImport 
       diagnostic('error', 'INVALID_POLICY_NAME', '规则的策略名称为空、过长或包含不安全字符。', entryPosition(entry))
       return null
     }
-    const target = POLICIES.has(name) ? name as Policy : mappings.get(name) ?? 'PROXY'
+    const target = mappings.get(name) ?? (targets.has(name) ? name : 'PROXY')
     const existing = policyRecords.get(name)
     if (existing) existing.count++
     else {
       policyRecords.set(name, { name, target, count: 1 })
-      if (!POLICIES.has(name)) diagnostic(mappings.has(name) ? 'info' : 'warning', mappings.has(name) ? 'POLICY_MAPPED' : 'POLICY_DEFAULT_MAPPING', `原策略「${name}」将映射为 ${target}。${mappings.has(name) ? '' : '如需其他行为，请修改策略映射后重新分析。'}`, entryPosition(entry))
+      if (name !== target) diagnostic(mappings.has(name) ? 'info' : 'warning', mappings.has(name) ? 'POLICY_MAPPED' : 'POLICY_DEFAULT_MAPPING', `原策略「${name}」将映射为 ${target}。${mappings.has(name) ? '' : '如需其他行为，请修改策略映射后重新分析。'}`, entryPosition(entry))
     }
     return target
   }
@@ -204,7 +210,7 @@ export function importSubscriptionRules(input: unknown): SubscriptionRuleImport 
     if (!target) continue
     parts[targetIndex] = target
     try {
-      const normalized = normalizeRoutingRule(parts.join(','), index, type === 'MATCH' ? index : entries.length - 1)
+      const normalized = normalizeRoutingRule(parts.join(','), index, type === 'MATCH' ? index : entries.length - 1, targets)
       if (seenRules.has(normalized)) {
         const firstLine = seenRules.get(normalized)
         diagnostic('warning', 'DUPLICATE_RULE', `此规则与${firstLine === undefined ? '前面的规则' : `第 ${firstLine} 行`}重复；已保留原始顺序和重复条目。`, at)

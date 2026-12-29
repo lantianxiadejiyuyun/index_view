@@ -24,6 +24,14 @@ after(() => {
 const codes = result => result.diagnostics.map(item => item.code)
 const list = rules => JSON.stringify(rules)
 
+test('draft group names are available for exact matches, remapping and the default policy', () => {
+  const output = analyze('DOMAIN,a.test,AI 服务\nDOMAIN,b.test,外部组', {
+    group_names: ['AI 服务', '日本线路'], policy_map: { 外部组: '日本线路' }, default_policy: '日本线路',
+  })
+  assert.equal(output.can_apply, true)
+  assert.deepEqual(output.rules, ['DOMAIN,a.test,AI 服务', 'DOMAIN,b.test,日本线路', 'MATCH,日本线路'])
+})
+
 test('reads only rules from a complete configuration, maps custom groups and retains order and duplicates', () => {
   const result = analyze(JSON.stringify({
     proxies: [{ name: 'not-imported', password: 'PRIVATE_FIXTURE_VALUE' }],

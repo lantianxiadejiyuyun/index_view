@@ -49,6 +49,7 @@ before(async () => {
       contents: `
         export { subscriptionRoutes } from './src/routes/subscriptions.ts';
         export * from './src/lib/subscriptions.ts';
+        export { TransientFetchError } from './src/lib/subscription-fetch.js';
         export { sql, closeDb } from './src/lib/db.ts';
         export { initDatabase } from './src/db/schema.ts';
         export { issueAccessToken, createRefreshToken } from './src/lib/tokens.ts';
@@ -74,7 +75,7 @@ before(async () => {
             export const ENV_JWT_SECRET = 'test-only-jwt-secret-for-subscriptions';
             export function ensureDirs() { mkdirSync(${JSON.stringify(databaseDir)}, { recursive: true }); }
           ` : `
-            export { validateSubscriptionUrl, isPublicSubscriptionAddress } from ${JSON.stringify(path.join(serverRoot, 'src/lib/subscription-fetch.ts'))};
+            export { validateSubscriptionUrl, isPublicSubscriptionAddress, TransientFetchError } from ${JSON.stringify(path.join(serverRoot, 'src/lib/subscription-fetch.ts'))};
             export async function fetchSubscription(url) { return globalThis.__subscriptionTestFetch(url); }
           `,
           resolveDir: serverRoot, loader: 'js',
@@ -96,6 +97,7 @@ before(async () => {
   otherToken = await harness.issueAccessToken({ id: 2, username: 'other-fixture' }, otherSession.sessionId)
 })
 beforeEach(() => {
+  harness.sql.run('DELETE FROM subscription_routing_presets')
   harness.sql.run('DELETE FROM subscription_profiles')
   harness.sql.run('DELETE FROM subscription_sources')
   calls.length = 0
@@ -117,6 +119,34 @@ function request(route = '', { method = 'GET', body, auth = token } = {}) {
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   })
 }
+test('personal routing presets keep only validated rules, enforce account isolation and reject name collisions', async () => {
+  const route = '/rules/presets'
+  const body = {
+    name: ' 常用分流 ', group_names: ['线路 A', '闲置组'],
+    rules: ['domain-suffix,example.com,线路 A', 'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve', 'MATCH,线路 A'],
+  }
+  assert.equal((await request(route, { auth: null })).status, 401)
+  const created = await request(route, { method: 'POST', body })
+  assert.equal(created.status, 201)
+  const { preset } = await created.json()
+  assert.deepEqual(preset, { id: preset.id, name: '常用分流' })
+  const path = `${route}/${preset.id}`
+  const details = await (await request(path)).json()
+  assert.deepEqual(details.preset, { ...preset, rules: ['DOMAIN-SUFFIX,example.com,线路 A', ...body.rules.slice(1)] })
+  assert.deepEqual((await (await request(route)).json()).presets, [preset])
+  assert.deepEqual((await (await request(route, { auth: otherToken })).json()).presets, [])
+  assert.equal((await request(path, { auth: otherToken })).status, 404)
+  assert.equal((await request(path, { method: 'DELETE', auth: otherToken })).status, 404)
+  assert.equal((await request(route, { method: 'POST', body })).status, 409)
+  assert.equal((await request(route, { method: 'POST', body, auth: otherToken })).status, 201)
+  for (const invalid of [[], ['MATCH,缺失分组'], ['MATCH,DIRECT', 'MATCH,PROXY'], ['DOMAIN,example.com,DIRECT']]) {
+    assert.equal((await request(route, { method: 'POST', body: { ...body, rules: invalid } })).status, 400)
+  }
+  assert.equal((await request(path, { method: 'DELETE' })).status, 200)
+  assert.equal((await request(path)).status, 404)
+  assert.equal(harness.sql.get('SELECT COUNT(*) AS count FROM subscription_profiles').count, 0)
+})
+
 async function source(patch = {}, auth = token) {
   const response = await request('/sources', { method: 'POST', body: { name: 'Fixture source', url: 'https://source.example.test/list?secret=fixture-only', ...patch }, auth })
   assert.equal(response.status, 201, await response.clone().text())
@@ -133,7 +163,7 @@ async function refresh(id, auth = token) {
 async function listing(auth = token) { return (await request('', { auth })).json() }
 
 test('current migration retains durable subscription tables, and creation does not fetch', async () => {
-  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 17)
+  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 19)
   const created = await source()
   assert.equal(created.refresh_interval_minutes, 60)
   assert.equal(created.proxy_count, 0)
@@ -154,7 +184,7 @@ test('current migration retains durable subscription tables, and creation does n
 test('all management endpoints require authentication and cache suppression', async () => {
   for (const [route, method] of [
     ['', 'GET'], ['/sources', 'POST'], ['/sources/1', 'PUT'], ['/sources/1', 'DELETE'],
-    ['/sources/1/refresh', 'POST'], ['/refresh', 'POST'], ['/profiles', 'POST'],
+    ['/sources/1/refresh', 'POST'], ['/refresh', 'POST'], ['/profiles', 'POST'], ['/profiles/group-nodes', 'POST'],
     ['/profiles/1', 'PUT'], ['/profiles/1', 'DELETE'], ['/profiles/1/rotate-token', 'POST'], ['/profiles/1/preview', 'GET'], ['/rules/import', 'POST'],
   ]) {
     const response = await request(route, { method, auth: null })
@@ -162,6 +192,57 @@ test('all management endpoints require authentication and cache suppression', as
     assert.equal(response.headers.get('cache-control'), 'no-store')
   }
   assert.equal(calls.length, 0)
+})
+
+test('the group editor uses owned cached node labels and publishes the saved manual group', async () => {
+  const src = await source()
+  await refresh(src.id)
+  const body = { source_ids: [src.id] }
+  assert.equal((await request('/profiles/group-nodes', { method: 'POST', body, auth: otherToken })).status, 400)
+  const result = await request('/profiles/group-nodes', { method: 'POST', body })
+  assert.equal(result.status, 200)
+  const { nodes: [node] } = await result.json()
+  assert.deepEqual(Object.keys(node).sort(), ['aliases', 'id', 'name', 'origins', 'type'])
+  assert.deepEqual(node.origins, [{ source_id: src.id, source_name: src.name, name: 'Fixture node' }])
+  const rules = { groups: [{ name: '日本线路', members: [node.id] }], rules: ['MATCH,日本线路'] }
+  const draft = await request('/profiles/preview', { method: 'POST', body: { name: '分组', ...body, rules } })
+  const saved = await profile([src.id], { rules })
+  assert.deepEqual((await listing()).profiles[0].rules.groups, rules.groups)
+  const published = await (await request(`/feed/${saved.token}`, { auth: null })).text()
+  assert.equal(published, (await draft.json()).content)
+  assert.match(published, /name: 日本线路\s+type: select\s+proxies:\s+- Fixture node/)
+  assert.equal(calls.length, 1)
+})
+
+test('editor, preview and feed follow per-source usage through a failed refresh and recovery', async () => {
+  const full = await source({ name: '甲' })
+  const partial = await source({ name: '乙', url: 'https://source-b.example.test/list' })
+  const ids = [full.id, partial.id]
+  respond = async url => ({ ...upstream(), subscription_userinfo: url.includes('source-b.') ? 'expire=0' : 'upload=5; download=15; total=100' })
+  for (const id of ids) await refresh(id)
+  const saved = await profile(ids)
+  const body = { name: saved.name, source_ids: ids }
+  const catalog = async () => (await (await request('/profiles/group-nodes', { method: 'POST', body })).json()).usage_group
+  const feed = async () => (await request(`/feed/${saved.token}`, { auth: null })).text()
+  const group = await catalog()
+  assert.deepEqual(group.sources.map(s => [s.name, ...s.fields.map(f => f.value)]), [['甲', '80 B', '100 B'], ['乙', '长期有效']])
+  const draft = await (await request('/profiles/preview', { method: 'POST', body })).json()
+  assert.equal(await feed(), draft.content)
+  for (const item of group.sources.flatMap(s => s.fields)) assert.ok(draft.content.includes(item.member))
+  assert.equal(calls.length, 2)
+
+  respond = async () => { throw new Error('upstream unavailable') }
+  await refresh(full.id)
+  assert.deepEqual((await catalog()).sources.map(s => s.name), ['乙'])
+  assert.ok(!(await feed()).includes('[甲]'))
+  respond = async () => ({ ...upstream(), subscription_userinfo: null })
+  await refresh(partial.id)
+  assert.equal(await catalog(), null)
+  assert.ok(!(await feed()).includes('套餐流量'))
+  respond = async () => ({ ...upstream(), subscription_userinfo: 'total=120' })
+  await refresh(full.id)
+  assert.deepEqual((await catalog()).sources[0].fields.map(f => [f.label, f.value]), [['套餐总计流量', '120 B']])
+  assert.equal(calls.length, 5)
 })
 
 test('authenticated rule import analyzes without mutating subscriptions or fetching providers', async () => {
@@ -276,6 +357,27 @@ test('successful refresh persists parsed nodes and usage; failures preserve the 
   await harness.runSubscriptionSchedulerTick()
   assert.equal((await listing()).sources[0].last_error, null)
   assert.match(harness.sql.get('SELECT proxies_json FROM subscription_sources WHERE id = ?', created.id).proxies_json, /Recovered/)
+})
+
+test('temporary server errors schedule an early refresh; edits, pause and recovery reset the retry policy', async () => {
+  const created = await source()
+  respond = async () => { throw new harness.TransientFetchError('拉取超时') }
+  let failure = (await (await refresh(created.id)).json()).source
+  assert.equal(failure.next_fetch_at - failure.updated_at, 300_000)
+  assert.equal(failure.fetch_history[0].transient, true)
+  await harness.runSubscriptionSchedulerTick(failure.next_fetch_at - 1)
+  assert.equal(calls.length, 1)
+  await harness.runSubscriptionSchedulerTick(failure.next_fetch_at)
+  failure = (await listing()).sources[0]
+  assert.equal(failure.next_fetch_at - failure.updated_at, 600_000)
+  respond = async () => upstream()
+  const ok = (await (await refresh(created.id)).json()).source
+  assert.equal(ok.next_fetch_at - ok.updated_at, 3_600_000)
+  assert.equal(ok.fetch_history[0].error, null)
+  const edited = await request(`/sources/${created.id}`, { method: 'PUT', body: { url: 'https://source2.example.test/new', enabled: false } })
+  assert.deepEqual((await edited.json()).source.fetch_history, [])
+  respond = async () => { throw new harness.TransientFetchError('连接重置') }
+  assert.equal((await (await refresh(created.id)).json()).source.next_fetch_at, null)
 })
 
 test('inflight refreshes deduplicate by source and advertise fetching state', async () => {
@@ -492,6 +594,18 @@ test('legacy persisted rules return an explicit false prefix flag without changi
   assert.equal((await updated.json()).profile.rules.prepend_source, false)
   const preview = await (await request(`/profiles/${configured.id}/preview`)).json()
   assert.equal(harness.parseSubscription(preview.content).proxies[0].name, 'P-Fixture node [Legacy source]')
+})
+
+test('editing groups on an existing feed rejects a stale profile revision', async () => {
+  const created = await source()
+  const configured = await profile([created.id])
+  const rules = { ...configured.rules, groups: [{ name: '工作', members: [] }], rules: ['DOMAIN,work.example,工作', 'MATCH,DIRECT'] }
+  const save = body => request(`/profiles/${configured.id}`, { method: 'PUT', body })
+  assert.equal((await save({ expected_updated_at: configured.updated_at, rules })).status, 200)
+  assert.equal((await save({ expected_updated_at: configured.updated_at, rules: configured.rules })).status, 409)
+  const saved = (await listing()).profiles[0]
+  assert.equal(saved.token, configured.token)
+  assert.deepEqual(saved.rules, rules)
 })
 
 test('deleting a source updates profile selections atomically and preserves other accounts', async () => {

@@ -3,6 +3,7 @@ import type { Context } from 'hono'
 import { sql } from './db.js'
 import { parseSubscription, parseSubscriptionUsage } from './subscription-codec.js'
 import type { SubscriptionRelayNode } from './subscription-types.js'
+import { finishSubscriptionRefresh, type RefreshSource } from './subscription-refresh.js'
 
 const ONLINE_MS = 90_000
 const JOB_MS = 120_000
@@ -47,10 +48,7 @@ function hasRelaySocket(node: RelayNode, now = Date.now()): boolean {
   return Boolean(node.enabled === 1 && node.approved === 1 && presence
     && presence.keyHash === node.agent_key_hash && now - presence.seenAt <= 70_000)
 }
-type RelaySource = {
-  id: number; user_id: number; fetch_agent_id: number | null; enabled: number; revision: number; fetch_revision: number
-  refresh_interval_minutes: number; updated_at: number; url: string
-}
+type RelaySource = RefreshSource & { url: string }
 type RelayJob = {
   id: string; source_id: number; agent_id: number; agent_key_hash: string
   source_revision: number; fetch_revision: number; state: 'queued' | 'leased'; created_at: number; expires_at: number
@@ -131,19 +129,14 @@ export function subscriptionRelayState(sourceId: number, agentId: number | null)
   return { name: nodeRow(agentId)?.name ?? null, status: job?.state === 'queued' ? 'queued' : job?.state === 'leased' ? 'fetching' : 'idle' }
 }
 
-function failSource(row: RelaySource, message: string, now: number): void {
-  sql.run(`UPDATE subscription_sources SET last_error = ?, next_fetch_at = ?, updated_at = ?
-    WHERE id = ? AND revision = ? AND fetch_revision = ?`, message,
-    row.enabled ? now + row.refresh_interval_minutes * 60_000 : null, Math.max(now, row.updated_at + 1), row.id, row.revision, row.fetch_revision)
-}
-
 export function expireSubscriptionRelayJobs(now = Date.now()): void {
   const expired = sql.tx(() => {
     const jobs = sql.all<RelayJob>('SELECT * FROM subscription_fetch_jobs WHERE expires_at <= ? LIMIT 1000', now)
     for (const job of jobs) {
       const row = sql.get<RelaySource>('SELECT * FROM subscription_sources WHERE id = ?', job.source_id)
       if (row && row.revision === job.source_revision && row.fetch_revision === job.fetch_revision && row.fetch_agent_id === job.agent_id) {
-        failSource(row, '探针未在时限内回传订阅，请检查探针是否在线', now)
+        finishSubscriptionRefresh(row, now, job.state === 'queued' ? 0 : null,
+          { error: '探针未在时限内回传订阅，请检查探针是否在线', transient: true })
       }
       sql.run('DELETE FROM subscription_fetch_jobs WHERE id = ?', job.id)
     }
@@ -161,14 +154,18 @@ export function queueSubscriptionRelay(row: RelaySource, now = Date.now()): void
       WHERE id = ? AND revision = ? AND fetch_revision = ? AND fetch_agent_id = ?`, now,
       row.enabled ? now + row.refresh_interval_minutes * 60_000 : null, row.id, row.revision, row.fetch_revision, row.fetch_agent_id)
     if (!claimed.changes) return
-    const current = { ...row, fetch_revision: row.fetch_revision + 1 }
+    const current = { ...row, fetch_revision: row.fetch_revision + 1, last_attempt_at: now }
     const node = nodeRow(row.fetch_agent_id!)
     const error = !node ? '指定探针已删除，请重新选择拉取位置'
       : node.approved !== 1 || node.enabled !== 1 || !node.agent_key_hash ? '指定探针尚未批准、已停用或密钥已重置'
       : node.relay_seen_at === null ? '该探针尚不支持订阅回传，请更新并启动新版探针'
       : now - node.relay_seen_at > ONLINE_MS ? '订阅回传探针未在线，请检查探针连接'
       : null
-    if (error || !node?.agent_key_hash) { failSource(current, error ?? '探针不可用', now); return }
+    if (error || !node?.agent_key_hash) {
+      const offline = !!node?.enabled && !!node.approved && !!node.agent_key_hash && node.relay_seen_at !== null && now - node.relay_seen_at > ONLINE_MS
+      finishSubscriptionRefresh(current, now, 0, { error: error ?? '探针不可用', transient: offline })
+      return
+    }
     sql.run(`INSERT INTO subscription_fetch_jobs (id, source_id, agent_id, agent_key_hash, source_revision, fetch_revision, state, created_at, expires_at)
       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`, randomBytes(24).toString('base64url'), row.id, row.fetch_agent_id,
       node.agent_key_hash, row.revision, current.fetch_revision, now, now + JOB_MS)
@@ -232,6 +229,11 @@ export function acceptSubscriptionRelay(body: Body, key: string | undefined): { 
   if (typeof body.job_id !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(body.job_id)) throw new SubscriptionRelayError('任务 ID 无效')
   const hasError = body.error_code !== undefined
   if (hasError && (typeof body.error_code !== 'string' || !Object.hasOwn(ERROR_MESSAGES, body.error_code))) throw new SubscriptionRelayError('探针错误码无效')
+  const attempts = body.attempts === undefined ? null : body.attempts
+  if (attempts !== null && (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < (hasError ? 0 : 1) || attempts > 3)) {
+    throw new SubscriptionRelayError('探针尝试次数无效')
+  }
+  if (body.retry_after !== undefined && (body.error_code !== 'HTTP_ERROR' || typeof body.retry_after !== 'boolean')) throw new SubscriptionRelayError('探针重试标志无效')
   if (body.http_status !== undefined && (typeof body.http_status !== 'number' || !Number.isInteger(body.http_status) || body.http_status < 100 || body.http_status > 599)) throw new SubscriptionRelayError('HTTP 状态码无效')
   if (body.subscription_userinfo !== undefined && body.subscription_userinfo !== null
     && (typeof body.subscription_userinfo !== 'string' || Buffer.byteLength(body.subscription_userinfo, 'utf8') > 1024 || /[\r\n]/.test(body.subscription_userinfo))) throw new SubscriptionRelayError('订阅用量信息无效')
@@ -252,23 +254,30 @@ export function acceptSubscriptionRelay(body: Body, key: string | undefined): { 
     if (!job || job.state !== 'leased' || job.expires_at <= now || job.agent_key_hash !== node.agent_key_hash) return false
     const row = sql.get<RelaySource>('SELECT * FROM subscription_sources WHERE id = ?', job.source_id)
     if (!row || row.fetch_agent_id !== node.id || row.revision !== job.source_revision || row.fetch_revision !== job.fetch_revision) return false
-    const finished = Math.max(now, row.updated_at + 1)
-    if (hasError) failSource(row, ERROR_MESSAGES[body.error_code as string]!, finished)
-    else {
+    if (hasError) {
+      const code = body.error_code as string
+      let message = ERROR_MESSAGES[code]!
+      let transient = ['TIMEOUT', 'NETWORK_UNREACHABLE', 'CONNECTION_RESET', 'DNS_ERROR'].includes(code)
+      if (code === 'HTTP_ERROR' && typeof body.http_status === 'number') {
+        const status = body.http_status
+        const hint = status === 401 || status === 403 ? '，请检查订阅链接、凭证或访问权限'
+          : status === 429 ? '，请求过于频繁，请稍后再试' : ''
+        message = `订阅服务器向探针返回 HTTP ${status}${hint}`
+        transient = [502, 503, 504].includes(status) && !body.retry_after
+      }
+      finishSubscriptionRefresh(row, now, attempts, { error: message, transient })
+    } else {
+      let outcome
       try {
         const parsed = parseSubscription(content!)
         if (!parsed.proxies.length) throw new Error()
         const usage = parseSubscriptionUsage(typeof body.subscription_userinfo === 'string' ? body.subscription_userinfo : null)
-        sql.run(`UPDATE subscription_sources SET proxies_json = ?, proxy_count = ?, warnings_json = ?, usage_json = ?,
-          last_success_at = ?, last_error = NULL, next_fetch_at = ?, updated_at = ?
-          WHERE id = ? AND revision = ? AND fetch_revision = ? AND fetch_agent_id = ?`,
-          JSON.stringify(parsed.proxies), parsed.proxies.length, JSON.stringify(parsed.warnings), usage ? JSON.stringify(usage) : null,
-          finished, row.enabled ? finished + row.refresh_interval_minutes * 60_000 : null, finished, row.id, job.source_revision, job.fetch_revision, node.id)
+        outcome = { parsed, usage }
       } catch {
-        // Probe bodies are untrusted. Even parser errors must not echo arbitrary
-        // remote content or credentials into the management interface.
-        failSource(row, '探针回传的订阅无法解析或没有可用节点，请检查上游订阅格式', finished)
+        // Never echo untrusted probe content or native errors into history.
+        outcome = { error: '探针回传的订阅无法解析或没有可用节点，请检查上游订阅格式' }
       }
+      finishSubscriptionRefresh(row, now, attempts, outcome)
     }
     sql.run('DELETE FROM subscription_fetch_jobs WHERE id = ?', job.id)
     return true

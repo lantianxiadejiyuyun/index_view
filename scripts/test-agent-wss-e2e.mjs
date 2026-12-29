@@ -27,6 +27,7 @@ let hits = 0, serverLogs = '', agentLogs = '', server, agent, token
 const children = new Set()
 const upstream = http.createServer((_req, res) => {
   hits++
+  if (hits === 1) { _req.socket.destroy(); return }
   res.setHeader('content-type', 'application/yaml')
   res.setHeader('subscription-userinfo', 'upload=10; download=20; total=100; expire=2000000000')
   res.end('proxies:\n  - name: E2E fixture\n    type: ss\n    server: example.test\n    port: 443\n    cipher: aes-128-gcm\n    password: test-only\n')
@@ -92,7 +93,7 @@ try {
   await request(`/api/nodes/${node.id}`, { approved: true }, 'PUT')
   const connected = async () => (await request('/api/subscriptions')).relay_nodes.some(n => n.id === node.id && n.relay_transport === 'wss' && n.relay_connected)
   await eventually(connected, 'authenticated WSS readiness')
-  assert.equal((await (await fetch(`http://127.0.0.1:${agentPort}/api/info`)).json()).version, '1.2.0')
+  assert.equal((await (await fetch(`http://127.0.0.1:${agentPort}/api/info`)).json()).version, '1.2.1')
   const source = (await request('/api/subscriptions/sources', { name: 'WSS E2E source', enabled: false,
     url: `http://127.0.0.1:${upstream.address().port}/subscription?test-only=1`, fetch_agent_id: node.id })).source
   const refresh = async () => {
@@ -106,15 +107,16 @@ try {
     assert.equal(current.last_error, null)
     assert.equal(current.proxy_count, 1)
     assert.deepEqual(current.usage, { upload: 10, download: 20, total: 100, expires_at: 2_000_000_000_000 })
+    return current.fetch_history.map(entry => entry.attempts)
   }
-  await refresh()
-  assert.equal(hits, 1)
-  console.log('PASS: shipped bundle + real agent: enrollment, WSS assignment, HTTP result, parsed cache and usage')
+  assert.deepEqual(await refresh(), [2])
+  assert.equal(hits, 2)
+  console.log('PASS: shipped bundle + real agent: WSS task recovered after reset, HTTP result, parsed cache and usage')
   await stop(server)
   await startServer()
   await eventually(connected, 'WSS reconnect after server restart', 40_000)
-  await refresh()
-  assert.equal(hits, 2)
+  assert.deepEqual(await refresh(), [1, 2])
+  assert.equal(hits, 3)
   assert.equal(serverLogs.includes('POST /api/agent/subscriptions/poll'), false, '1.2 agent must not poll for tasks')
   assert.equal(agentLogs.includes('subscription?test-only=1'), false, 'Source URL must not appear in logs')
   assert.equal(agentLogs.includes('test-only-password'), false)

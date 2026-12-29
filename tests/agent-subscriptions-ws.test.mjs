@@ -18,6 +18,7 @@ let instance = 0
 async function worker(t, options = {}) {
   const text = `
     import http from 'node:http'; import https from 'node:https';
+    import { setTimeout as subscriptionWait } from 'node:timers/promises';
     import { lookup as subscriptionLookup } from 'node:dns/promises';
     import { BlockList, isIP } from 'node:net';
     import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
@@ -57,6 +58,7 @@ async function fixture(t, options = {}) {
   const server = createServer(async (req, res) => {
     if (req.url.startsWith('/source')) {
       state.pulls++
+      if (options.resetFirstPull && state.pulls === 1) { req.socket.destroy(); return }
       assert.equal(req.headers['x-agent-key'], undefined)
       assert.equal(req.headers['x-agent-token'], undefined)
       assert.equal(req.headers['user-agent'], 'clash.meta')
@@ -167,6 +169,26 @@ test('WSS task is acknowledged, fetched once and delivered over HTTPS-compatible
   assert.equal(Buffer.from(state.results[0].content_base64, 'base64').toString(), 'proxies: []\n')
   assert.match(state.results[0].subscription_userinfo, /download=2/)
   assert.ok(state.frames.every(f => !('content_base64' in f) && !('subscription_userinfo' in f)))
+})
+
+test('WSS retries the upstream inside one lease and leaves room for result delivery', async (t) => {
+  const state = await fixture(t, { resetFirstPull: true })
+  const w = await worker(t, { server: state.server })
+  await connect(w, state)
+  const job = state.makeJob('flaky')
+  state.send(job)
+  await eventually(() => state.pulls === 1)
+  state.send(job)
+  await eventually(() => state.results.length === 1)
+  assert.equal(state.pulls, 2)
+  assert.equal(state.results[0].attempts, 2)
+  assert.ok(state.results[0].content_base64)
+  await eventually(() => !w.state().busy)
+  state.send(state.makeJob('late', 5000))
+  await eventually(() => state.results.length === 2)
+  assert.equal(state.pulls, 2)
+  assert.equal(state.results[1].error_code, 'TIMEOUT')
+  assert.equal(state.results[1].attempts, 0)
 })
 
 test('WSS reconnect replays lease but never refetches; failed delivery retries saved bytes', async (t) => {
@@ -367,7 +389,7 @@ async function childFixture(t, options = {}) {
     await rm(directory, { recursive: true, force: true })
   })
   await eventually(() => { if (child.exitCode !== null) throw new Error('Agent child exited before startup'); return state.logs.includes('监听') })
-  assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/info`)).json()).version, '1.2.0')
+  assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/info`)).json()).version, '1.2.1')
   return state
 }
 
