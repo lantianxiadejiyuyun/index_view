@@ -11,7 +11,7 @@ import {
   type ThemePref,
   type WallpaperType,
 } from '../../lib/settings.ts'
-import { GRADIENT_PRESETS, wallpaperStyle } from '../../lib/wallpapers.ts'
+import { GRADIENT_PRESETS, LANDSCAPES, wallpaperStyle } from '../../lib/wallpapers.ts'
 import { computeScrims, resolveDark } from '../../lib/visual.ts'
 import { useWallpaperTone } from '../../lib/useWallpaperTone.ts'
 import { useApp } from '../../store/app.ts'
@@ -53,7 +53,7 @@ const COLOR_PRESETS = [
 const WALLPAPER_TYPES: { value: WallpaperType; label: string }[] = [
   { value: 'gradient', label: '渐变' },
   { value: 'color', label: '纯色' },
-  { value: 'image', label: '本地上传' },
+  { value: 'image', label: '图片' },
   { value: 'url', label: '图片链接' },
   { value: 'video', label: '动态壁纸' },
 ]
@@ -315,6 +315,24 @@ export function AppearanceSection() {
           }
         />
 
+        <FieldBlock label="3D 写实风景" hint="桌面开启 3D 后，鼠标上移拉远、下移拉近，左右移动改变视角。">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            {LANDSCAPES.map(scene => {
+              const selected = type === 'image' && value === scene.url
+              return <button key={scene.url} type="button" aria-pressed={selected} disabled={readOnly}
+                className="relative overflow-hidden rounded-xl text-white shadow-sm transition hover:brightness-110 aria-pressed:ring-2 aria-pressed:ring-brand-500 aria-pressed:ring-offset-2"
+                onClick={() => {
+                  if (selected) return
+                  memory.current[slot][type] = value
+                  void save({ [typeKey]: 'image', [valueKey]: scene.url })
+                }}>
+                <img src={scene.url} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover sm:aspect-video" />
+                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-1 pb-2 pt-5 text-xs font-medium sm:text-sm">{scene.name}</span>
+                {selected && <span className="absolute right-1.5 top-1.5 rounded-full bg-brand-500 px-1.5 text-xs" aria-hidden>✓</span>}
+              </button>
+            })}
+          </div>
+        </FieldBlock>
         <Segmented label="壁纸类型" value={type} options={WALLPAPER_TYPES} onChange={changeType} />
       </fieldset>
 
@@ -409,7 +427,7 @@ export function AppearanceSection() {
             </button>
             {value ? (
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg/50">
-                {value}
+                {LANDSCAPES.find(scene => scene.url === value)?.name ?? value}
               </span>
             ) : (
               <span className="text-[11px] text-fg/40">还没有上传</span>

@@ -8,6 +8,12 @@ export type WallpaperPreset = {
   tone: 'dark' | 'light'
 }
 
+export const LANDSCAPES = [
+  { name: '湖畔木屋', url: '/assets/scenery/lakeside.jpg' },
+  { name: '云雾山谷', url: '/assets/scenery/highlands.jpg' },
+  { name: '雪峰松林', url: '/assets/scenery/pine-valley.jpg' },
+]
+
 export const GRADIENT_PRESETS: WallpaperPreset[] = [
   {
     id: 'cloud-day', name: '晴空', tone: 'light',

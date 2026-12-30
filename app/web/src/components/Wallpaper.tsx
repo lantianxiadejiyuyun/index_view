@@ -1,6 +1,6 @@
 import { memo, useEffect, useState, type CSSProperties } from 'react'
 import { activeWallpaper } from '../lib/settings.ts'
-import { derivedUrl, wallpaperStyle } from '../lib/wallpapers.ts'
+import { derivedUrl, LANDSCAPES, wallpaperStyle } from '../lib/wallpapers.ts'
 import { useApp } from '../store/app.ts'
 import { useTheme } from '../lib/useTheme.ts'
 import { VideoWallpaper } from './VideoWallpaper.tsx'
@@ -31,6 +31,7 @@ export const Wallpaper = memo(function Wallpaper() {
   const active = activeWallpaper(settings, useTheme(settings.theme))
 
   const isImage = active.type === 'image' || active.type === 'url'
+  const landscape = isImage && LANDSCAPES.some(scene => scene.url === active.value)
   const thumb = isImage ? derivedUrl(active.value, 'thumb') : null
   const large = isImage ? derivedUrl(active.value, 'large') : null
 
@@ -61,6 +62,10 @@ export const Wallpaper = memo(function Wallpaper() {
         {active.type === 'video' ? (
           <div className="absolute inset-0" style={{ backgroundImage: base.backgroundImage }}>
             <VideoWallpaper src={active.value} className="absolute inset-0" style={fx} controlPlacement="floating" />
+          </div>
+        ) : landscape ? (
+          <div className="landscape-scene absolute inset-0">
+            <div className="absolute inset-0" style={base} />
           </div>
         ) : useDerived ? (
           <>

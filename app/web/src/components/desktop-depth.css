@@ -1,3 +1,24 @@
+body:has(.landscape-scene) .free-desktop :is(.desktop-widget, .desktop-top-actions > button:not([aria-pressed="true"]), .desktop-sidebar, .site-card-button) {
+  background-color: rgb(var(--surface-rgb) / .89);
+  color: rgb(var(--fg-rgb));
+}
+
+body:has(.landscape-scene) .free-desktop :is(.desktop-tile-caption, .desktop-app > span:last-child:not(.folder-site-icon)) {
+  color: white;
+  text-shadow: 0 1px 3px #000, 0 0 6px #000b;
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  body:has(.free-desktop[data-depth]) .landscape-scene {
+    transform-origin: 50% 42%;
+    transform: perspective(130vmax) scale(calc(1.15 + var(--scene-y, 0) * .16))
+      translate3d(calc(var(--scene-x, 0) * -1.8vw), calc(var(--scene-y, 0) * -1.8vh), 0)
+      rotateX(calc(var(--scene-y, 0) * 2deg)) rotateY(calc(var(--scene-x, 0) * -3deg))
+      skewX(calc(var(--scene-x, 0) * -1.2deg));
+    transition: transform .42s ease-out;
+  }
+}
+
 .depth-toggle {
   display: inline-flex;
   align-items: center;
