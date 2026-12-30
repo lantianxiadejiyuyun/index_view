@@ -29,6 +29,7 @@ import { BulkSiteDeleteModal } from '../components/BulkSiteDelete.tsx'
 import { Toolbar } from '../components/Toolbar.tsx'
 import { NavigationAiOrganizer } from '../components/NavigationAiOrganizer.tsx'
 import './desktop.css'
+import { DepthToggle, useDesktopDepth } from '../components/DesktopDepth.tsx'
 import '../components/desktop-widget-sizes.css'
 
 type Content = { kind: 'site'; site: Site } | { kind: 'folder'; folder: Folder } | { kind: 'widget'; widget: string }
@@ -137,6 +138,7 @@ export function DesktopPage({ mode = 'desktop' }: { mode?: 'desktop' | 'home' })
   useEffect(() => { setEditMode(false); setSizingWidget(null); setOpenFolderId(null) }, [mode, view, setEditMode])
   const cellWidth = Math.max(1, (boardWidth - (columns - 1) * gap) / columns)
   const editing = canEdit && editMode
+  const depth = useDesktopDepth(board, editing)
   const folder = folders.find(f => f.id === openFolderId) ?? null
   const items = useMemo<Item[]>(() => {
     const result: Item[] = []
@@ -351,7 +353,7 @@ export function DesktopPage({ mode = 'desktop' }: { mode?: 'desktop' | 'home' })
 
   if (needsLogin) return <Navigate to="/login" replace />
   return <DndContext sensors={sensors} collisionDetection={collision} onDragStart={event => { keyboardSteps.current = { col: 0, row: 0 }; liveDrag.current = { ...event, over: null, delta: { x: 0, y: 0 } }; setActiveId(String(event.active.id)) }} onDragMove={trackDrag} onDragOver={trackDrag} onDragCancel={clearDrag} onDragEnd={endDrag}>
-    <div className={`free-desktop${isHome ? ' home-shell free-home' : ''}${editing ? ' desktop-editing' : ''}`} data-layout-scope={mode}>
+    <div className={`free-desktop${isHome ? ' home-shell free-home' : ''}${editing ? ' desktop-editing' : ''}`} data-layout-scope={mode} data-depth={depth || undefined}>
       {isHome && <Toolbar onAddSite={addSite} onAddFolder={addFolder} onToggleEdit={toggleEditing} onBulkDelete={openBulkDelete} onLayoutOptions={() => setOptionsOpen(true)} layoutBusy={busy} onOrganize={() => void run(async () => { await freezeInitialPositions(); setOrganizerOpen(true) })} />}
       {!isHome && <><nav className="desktop-sidebar" aria-label="桌面导航">
         <Link to="/desktop" className="desktop-sidebar-brand" title={settings.site_title} aria-label={settings.site_title}><Command size={24} /><span>{settings.site_title}</span></Link>
@@ -365,6 +367,7 @@ export function DesktopPage({ mode = 'desktop' }: { mode?: 'desktop' | 'home' })
         <div className="desktop-sidebar-bottom">{canEdit ? <Link to="/settings/appearance" title="外观设置"><Settings2 /><span>设置</span></Link> : <Link to="/login" title="登录"><LogIn /><span>登录</span></Link>}</div>
       </nav>
       <header className="desktop-top-actions">
+        {!editing && <DepthToggle />}
         {canEdit && <>{editing && <button type="button" disabled={busy} onClick={openBulkDelete} title="批量删除图标" aria-label="批量删除图标"><Trash2 size={17} /><span>批量删除</span></button>}<button type="button" disabled={busy} onClick={toggleEditing} title={editing ? '完成布局' : '编辑桌面'} aria-label={editing ? '完成布局' : '编辑桌面'}>{busy ? <Loader2 size={17} className="animate-spin" /> : editing ? <Check size={17} /> : <Pencil size={17} />}<span>{editing ? '完成' : '编辑'}</span></button></>}
         <button type="button" title={dark ? '切换到浅色' : '切换到深色'} aria-label={dark ? '切换到浅色' : '切换到深色'} onClick={() => setTheme(dark ? 'light' : 'dark')}>{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
         {canEdit && <button type="button" disabled={busy} onClick={() => setOptionsOpen(true)} title="桌面选项" aria-label="桌面选项"><Settings2 size={17} /></button>}

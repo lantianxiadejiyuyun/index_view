@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { DepthToggle } from './DesktopDepth.tsx'
 import {
   Activity,
   Check,
@@ -145,6 +146,7 @@ export function Toolbar({ onAddSite, onAddCategory, onAddFolder, onOrganize, onT
         {canEdit && user && <button type="button" onClick={onOrganize} className="flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-brand-500 transition hover:bg-brand-500/10 sm:px-3"><Sparkles className="size-4" aria-hidden />AI 整理</button>}
         {canEdit && onLayoutOptions && <IconButton label="首页布局选项" onClick={onLayoutOptions}><PanelsTopLeft className="size-4" aria-hidden /></IconButton>}
 
+        {!editMode && <DepthToggle />}
         <IconButton label={isDark ? '切换到浅色' : '切换到深色'} onClick={() => void toggleTheme()}>
           {isDark ? <Sun className="size-4" aria-hidden /> : <Moon className="size-4" aria-hidden />}
         </IconButton>
@@ -237,6 +239,7 @@ export function Toolbar({ onAddSite, onAddCategory, onAddFolder, onOrganize, onT
             { to: '/servers', label: '服务器面板', icon: Activity },
             { to: '/settings', label: '设置', icon: Settings },
           ].map(({ to, label, icon: Icon }) => <Link key={to} to={to} onClick={() => setMoreOpen(false)} className="flex min-h-16 items-center gap-3 rounded-2xl border border-line/10 bg-line/5 px-4 text-sm text-fg/85 transition active:bg-line/15"><Icon className="size-5 shrink-0 text-accent" aria-hidden />{label}</Link>)}
+          {!editMode && <DepthToggle onSelect={() => setMoreOpen(false)} />}
           <button type="button" onClick={() => { setMoreOpen(false); setMinimal(true) }} className="flex min-h-16 items-center gap-3 rounded-2xl border border-line/10 bg-line/5 px-4 text-sm text-fg/85 active:bg-line/15"><Minimize2 className="size-5 shrink-0 text-accent" aria-hidden />极简模式</button>
         </nav>
         {user ? <button type="button" disabled={busy} onClick={() => { setMoreOpen(false); void handleLogout() }} className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-line/15 text-sm text-fg/65 disabled:opacity-50"><LogOut className="size-4 shrink-0" aria-hidden /><span className="truncate">退出登录（{user.username}）</span></button> : <Link to="/login" onClick={() => setMoreOpen(false)} className="mt-4 flex min-h-12 items-center justify-center gap-2 rounded-xl bg-brand-500 text-sm text-white"><LogIn className="size-4" aria-hidden />登录</Link>}

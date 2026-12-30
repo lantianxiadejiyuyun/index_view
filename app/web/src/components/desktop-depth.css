@@ -1,0 +1,81 @@
+.depth-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.depth-toggle:hover { background: rgb(var(--line-rgb) / .1); }
+.depth-toggle[aria-pressed="true"],
+.desktop-top-actions > .depth-toggle[aria-pressed="true"] {
+  color: white;
+  background: var(--color-brand-500);
+  box-shadow: inset 0 1px 1px #fff5, 0 3px 8px #0002;
+}
+
+.free-desktop[data-depth] .desktop-surface {
+  isolation: isolate;
+  --depth-shadow: inset 0 1px 1px #fff6, 0 2px 0 rgb(var(--surface-rgb) / .9),
+    0 5px 0 rgb(var(--line-rgb) / .22), 0 12px 15px -7px #10162c52, 0 22px 32px -14px #10162c30;
+}
+
+.free-desktop[data-depth] .desktop-tile-content {
+  transform: perspective(1050px) rotateX(var(--depth-pitch, 8deg)) rotateY(var(--depth-yaw, 0deg));
+  transform-style: preserve-3d;
+  transition: transform .24s ease-out;
+}
+
+.free-desktop[data-depth] :is(.desktop-app > .folder-site-icon, .desktop-folder-preview, .site-card-button, .desktop-widget) {
+  box-shadow: var(--depth-shadow);
+  background-image: radial-gradient(ellipse at var(--depth-light, 50%) -20%, #ffffff38, transparent 65%);
+}
+
+.free-desktop[data-depth] :is(.site-card, .site-card-button, .desktop-app, .desktop-folder-unit, .desktop-widget-unit) {
+  transform-style: preserve-3d;
+}
+
+.free-desktop[data-depth] :is(.site-card-icon, .desktop-app > .folder-site-icon, .desktop-folder-miniicons) {
+  transform: translateZ(16px);
+  filter: drop-shadow(0 5px 4px #10162c25);
+  transition: transform .22s ease-out;
+}
+
+.free-desktop[data-depth] .desktop-dock-site > .folder-site-icon {
+  box-shadow: var(--depth-shadow, 0 3px 0 #0003, 0 8px 10px #0002);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .free-desktop[data-depth] .free-desktop-tile:is(:hover, :focus-within) {
+    z-index: 4;
+  }
+
+  .free-desktop[data-depth] .free-desktop-tile:not(.desktop-widget-tile):is(:hover, :focus-within) .desktop-tile-content {
+    transform: perspective(1050px) translateY(-5px) translateZ(38px) rotateX(2deg) rotateY(var(--depth-yaw, 0deg));
+  }
+
+  .free-desktop[data-depth] .free-desktop-tile:hover :is(.site-card-icon, .desktop-app > .folder-site-icon, .desktop-folder-miniicons) {
+    transform: translateZ(32px);
+  }
+
+  .free-desktop[data-depth] .desktop-widget-tile:is(:hover, :focus-within) .desktop-tile-content {
+    transform: perspective(1050px) translateY(-2px);
+  }
+}
+
+.free-desktop[data-depth] .free-desktop-tile:has(.desktop-widget-search) {
+  z-index: 25;
+}
+
+.free-desktop[data-depth] .desktop-widget-tile:has(.desktop-widget-search) .desktop-tile-content {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce), (pointer: coarse) {
+  .free-desktop[data-depth] .desktop-tile-content {
+    transform: perspective(1050px) rotateX(5deg);
+    transition: none;
+  }
+}
