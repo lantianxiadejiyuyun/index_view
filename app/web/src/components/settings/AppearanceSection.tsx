@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { ImagePlus, Loader2, Type, Upload } from 'lucide-react'
 import { api, errorMessage } from '../../lib/api.ts'
 import {
@@ -11,7 +12,8 @@ import {
   type ThemePref,
   type WallpaperType,
 } from '../../lib/settings.ts'
-import { GRADIENT_PRESETS, LANDSCAPES, wallpaperStyle } from '../../lib/wallpapers.ts'
+import { ALPINE_SCENE, GRADIENT_PRESETS, LANDSCAPES, wallpaperStyle } from '../../lib/wallpapers.ts'
+import { useTheme } from '../../lib/useTheme.ts'
 import { computeScrims, resolveDark } from '../../lib/visual.ts'
 import { useWallpaperTone } from '../../lib/useWallpaperTone.ts'
 import { useApp } from '../../store/app.ts'
@@ -50,12 +52,15 @@ const COLOR_PRESETS = [
   '#dbeafe',
 ]
 
-const WALLPAPER_TYPES: { value: WallpaperType; label: string }[] = [
+type WallpaperChoice = WallpaperType | 'scene'
+
+const WALLPAPER_TYPES: { value: WallpaperChoice; label: string }[] = [
   { value: 'gradient', label: '渐变' },
   { value: 'color', label: '纯色' },
   { value: 'image', label: '图片' },
   { value: 'url', label: '图片链接' },
   { value: 'video', label: '动态壁纸' },
+  { value: 'scene', label: '3D 场景' },
 ]
 
 const THEMES: { value: ThemePref; label: string }[] = [
@@ -235,10 +240,19 @@ export function AppearanceSection() {
   const valueKey = slot === 'dark' ? 'wallpaper_dark_value' : 'wallpaper_light_value'
   const type = slot === 'dark' ? settings.wallpaper_dark_type : settings.wallpaper_light_type
   const value = slot === 'dark' ? settings.wallpaper_dark_value : settings.wallpaper_light_value
+  const currentSlot = useTheme(settings.theme) ? 'dark' : 'light'
+  const alpine = type === 'image' && value === ALPINE_SCENE.url
 
-  function changeType(next: WallpaperType) {
-    if (next === type) return
-    memory.current[slot][type] = value
+  function chooseLandscape(url: string) {
+    if (type === 'image' && value === url) return
+    if (!alpine) memory.current[slot][type] = value
+    void save({ [typeKey]: 'image', [valueKey]: url })
+  }
+
+  function changeType(next: WallpaperChoice) {
+    if (next === 'scene') return chooseLandscape(ALPINE_SCENE.url)
+    if (next === type && !alpine) return
+    if (!alpine) memory.current[slot][type] = value
     const remembered = memory.current[slot][next]
     void save({
       [typeKey]: next,
@@ -315,17 +329,30 @@ export function AppearanceSection() {
           }
         />
 
-        <FieldBlock label="3D 写实风景" hint="桌面开启 3D 后，鼠标上移拉远、下移拉近，左右移动改变视角。">
+        <FieldBlock label="实时 3D 场景" hint="首次加载约 28.5 MiB。默认极致画质，支持的桌面设备会再分批加载约 133 MiB 高清贴图。点「观景」可调节雾和光束，或切换轻量画质。">
+          <button type="button" aria-label="雪松湖畔 · 实时 3D 场景" aria-pressed={alpine} disabled={readOnly}
+            className="relative block w-full overflow-hidden rounded-2xl text-left text-white shadow-sm transition hover:brightness-110 aria-pressed:ring-2 aria-pressed:ring-brand-500 aria-pressed:ring-offset-2"
+            onClick={() => chooseLandscape(ALPINE_SCENE.url)}>
+            <img src={ALPINE_SCENE.url} alt="" loading="lazy" className="aspect-video w-full object-cover sm:aspect-[5/2]" />
+            <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent p-4 pt-12">
+              <span className="block text-lg font-semibold">{ALPINE_SCENE.name}</span>
+              <span className="text-xs text-white/90">最高 8K 贴图 · 体积雾 · 丁达尔光束 · 动态倒影</span>
+            </span>
+            {alpine && <span className="absolute right-3 top-3 rounded-full bg-brand-500 px-3 py-1 text-xs" aria-hidden>已选择</span>}
+          </button>
+          {alpine && <div className="mt-3 text-sm">
+            {currentSlot === slot
+              ? <Link className="font-medium text-brand-500 hover:underline" to="/desktop">前往自由桌面观景 →</Link>
+              : <span className="text-fg/70">切换到{slot === 'dark' ? '深色' : '浅色'}主题后生效。</span>}
+          </div>}
+        </FieldBlock>
+        <FieldBlock label="风景照片" hint="开启 3D 桌面后，照片可随鼠标产生视差。">
           <div className="grid grid-cols-3 gap-2 sm:gap-3">
             {LANDSCAPES.map(scene => {
               const selected = type === 'image' && value === scene.url
               return <button key={scene.url} type="button" aria-pressed={selected} disabled={readOnly}
                 className="relative overflow-hidden rounded-xl text-white shadow-sm transition hover:brightness-110 aria-pressed:ring-2 aria-pressed:ring-brand-500 aria-pressed:ring-offset-2"
-                onClick={() => {
-                  if (selected) return
-                  memory.current[slot][type] = value
-                  void save({ [typeKey]: 'image', [valueKey]: scene.url })
-                }}>
+                onClick={() => chooseLandscape(scene.url)}>
                 <img src={scene.url} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover sm:aspect-video" />
                 <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-1 pb-2 pt-5 text-xs font-medium sm:text-sm">{scene.name}</span>
                 {selected && <span className="absolute right-1.5 top-1.5 rounded-full bg-brand-500 px-1.5 text-xs" aria-hidden>✓</span>}
@@ -333,7 +360,7 @@ export function AppearanceSection() {
             })}
           </div>
         </FieldBlock>
-        <Segmented label="壁纸类型" value={type} options={WALLPAPER_TYPES} onChange={changeType} />
+        <Segmented label="壁纸类型" value={alpine ? 'scene' : type} options={WALLPAPER_TYPES} onChange={changeType} />
       </fieldset>
 
       {type === 'gradient' && (
@@ -396,7 +423,7 @@ export function AppearanceSection() {
         </FieldBlock>
       )}
 
-      {type === 'image' && (
+      {type === 'image' && !alpine && (
         <FieldBlock
           label="本地图片"
           hint="支持 PNG / JPG / WebP / GIF / SVG / ICO；保留原图，不限制像素尺寸，单张文件默认最大 20MB。上传后可在其它设备使用。"

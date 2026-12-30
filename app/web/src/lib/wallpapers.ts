@@ -8,6 +8,12 @@ export type WallpaperPreset = {
   tone: 'dark' | 'light'
 }
 
+export const ALPINE_SCENE = {
+  name: '雪松湖畔',
+  url: '/assets/alpine/preview.webp',
+  portrait: '/assets/alpine/portrait.webp',
+}
+
 export const LANDSCAPES = [
   { name: '湖畔木屋', url: '/assets/scenery/lakeside.jpg' },
   { name: '云雾山谷', url: '/assets/scenery/highlands.jpg' },

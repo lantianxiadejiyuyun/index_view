@@ -1,9 +1,10 @@
 import { memo, useEffect, useState, type CSSProperties } from 'react'
 import { activeWallpaper } from '../lib/settings.ts'
-import { derivedUrl, LANDSCAPES, wallpaperStyle } from '../lib/wallpapers.ts'
+import { ALPINE_SCENE, derivedUrl, LANDSCAPES, wallpaperStyle } from '../lib/wallpapers.ts'
 import { useApp } from '../store/app.ts'
 import { useTheme } from '../lib/useTheme.ts'
 import { VideoWallpaper } from './VideoWallpaper.tsx'
+import { AlpineWallpaper, useAlpine } from './alpine/AlpineWallpaper.tsx'
 
 /**
  * 全屏壁纸 + 压暗层。
@@ -24,11 +25,17 @@ import { VideoWallpaper } from './VideoWallpaper.tsx'
  * 所以这里用 `<img>` + `onError` 来探测缩略图是否真的存在：
  * 只有它加载失败时，才把原图那层挂出来。
  */
-export const Wallpaper = memo(function Wallpaper() {
+export const Wallpaper = memo(function Wallpaper({ desktop }: { desktop: boolean }) {
   const settings = useApp((s) => s.settings)
   // 壁纸是「浅色一套、深色一套」，这里按当前实际主题取对应那套。
   // resolveDark 对 auto 会看系统偏好，所以系统切深浅色时壁纸也跟着换。
-  const active = activeWallpaper(settings, useTheme(settings.theme))
+  const dark = useTheme(settings.theme)
+  const active = activeWallpaper(settings, dark)
+  const viewing = useAlpine(state => state.viewing)
+  const alpine = active.type === 'image' && active.value === ALPINE_SCENE.url
+  useEffect(() => {
+    if (!desktop) useAlpine.setState({ viewing: false })
+  }, [desktop])
 
   const isImage = active.type === 'image' || active.type === 'url'
   const landscape = isImage && LANDSCAPES.some(scene => scene.url === active.value)
@@ -59,12 +66,14 @@ export const Wallpaper = memo(function Wallpaper() {
     // 但里面所有东西都挂在固定高度的 .wallpaper-stage 上，所以看不出来
     <div className="pointer-events-none fixed inset-0 -z-20 overflow-hidden">
       <div className="wallpaper-stage">
-        {active.type === 'video' ? (
+        {desktop && (alpine || viewing) ? (
+          <AlpineWallpaper style={fx} applyTo={alpine ? null : dark ? 'dark' : 'light'} />
+        ) : active.type === 'video' ? (
           <div className="absolute inset-0" style={{ backgroundImage: base.backgroundImage }}>
             <VideoWallpaper src={active.value} className="absolute inset-0" style={fx} controlPlacement="floating" />
           </div>
         ) : landscape ? (
-          <div className="landscape-scene absolute inset-0">
+          <div className="landscape-scene landscape-photo absolute inset-0">
             <div className="absolute inset-0" style={base} />
           </div>
         ) : useDerived ? (

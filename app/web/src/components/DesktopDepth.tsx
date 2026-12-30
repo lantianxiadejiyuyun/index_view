@@ -1,6 +1,7 @@
 import { useEffect, type RefObject } from 'react'
-import { Box } from 'lucide-react'
+import { Box, Loader2, MountainSnow } from 'lucide-react'
 import { create } from 'zustand'
+import { useAlpine } from './alpine/AlpineWallpaper.tsx'
 import './desktop-depth.css'
 
 const storageKey = 'hd.desktop3d'
@@ -27,11 +28,22 @@ const useDepth = create<{ enabled: boolean; toggle: () => void }>(set => ({
 
 export function DepthToggle({ onSelect }: { onSelect?: () => void }) {
   const { enabled, toggle } = useDepth()
-  return <button type="button" className={onSelect ? 'home-more-action depth-toggle' : 'depth-toggle'}
-    aria-label="3D 桌面" aria-pressed={enabled} title={enabled ? '切换到平面桌面' : '开启 3D 桌面'}
-    onClick={() => { toggle(); onSelect?.() }}>
-    <Box size={17} aria-hidden />{onSelect ? '3D 桌面' : '3D'}
-  </button>
+  const status = useAlpine(state => state.status)
+  const alpine = status !== 'inactive'
+  const className = onSelect ? 'home-more-action depth-toggle' : 'depth-toggle'
+  const label = alpine ? '3D 图标' : '3D 桌面'
+  return <>
+    <button type="button" className={className} aria-haspopup="dialog" title="雪松湖畔 · 实时 3D 场景"
+      onClick={() => { onSelect?.(); useAlpine.setState({ viewing: true }) }}>
+      {status === 'loading' ? <Loader2 size={17} className="motion-safe:animate-spin" aria-hidden /> : <MountainSnow size={17} aria-hidden />}
+      {status === 'fallback' ? '观景 · 静态' : '观景'}
+    </button>
+    <button type="button" className={className}
+      aria-label={label} aria-pressed={enabled} title={(enabled ? '关闭' : '开启') + label}
+      onClick={() => { toggle(); onSelect?.() }}>
+      <Box size={17} aria-hidden />{onSelect || alpine ? label : '3D'}
+    </button>
+  </>
 }
 
 export function useDesktopDepth(board: RefObject<HTMLDivElement | null>, editing: boolean) {

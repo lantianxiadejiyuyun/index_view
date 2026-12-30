@@ -299,6 +299,20 @@ NOTES_DIR=D:\OneDrive\我的笔记        # Windows 同步盘
 
 想给浅色配纯白、深色配纯黑：两套都选「纯色」再挑 `#ffffff` / `#000000` 即可。
 
+### 雪松湖畔 · 实时 3D 场景
+
+在自由桌面或导航主页点「观景」（手机导航主页在「更多」里）。可先试看，关闭或按 Esc 返回原桌面；点「设为浅色 / 深色主题壁纸」才会保存到对应主题。也可以从「设置 → 外观 → 实时 3D 场景」选择。原来的「风景照片」和图标立体效果仍可独立使用。
+
+鼠标左右移动环视、上移拉远、下移拉近。观景时可用方向键调整镜头、Home 键回正，手机拖动改变视角。系统开启「减少动态效果」后暂停自动水波和鼠标跟随，仍可主动拖动或使用方向键。
+
+默认「极致」画质。湖岸近景使用多株形的冷杉、灌木、蕨类、草丛、花卉和立体羽扇豆，远林用分层枝冠和预渲染树形降低开销。观景时可见微风拂动植被，水面实时反射和折射。点「光影」可以调整体积雾和丁达尔光束的强度，也可以一键重置；光束依赖雾中的散射。画质和光影偏好保存在当前浏览器，不影响其他设备。
+
+仅在桌面启用场景或主动观景时加载。首次加载模型与基础材质约 28.5 MiB，画面可操作后，支持的桌面设备再逐张加载约 133 MiB 高清贴图：木材、苔岩和林地使用 8K 贴图，针叶、树皮、蕨类和草花图集使用 4K 贴图，松枝图集为 4096 × 6144。材质包含环境遮蔽、法线和粗糙度信息。高清资源不可用时保留基础材质。「轻量」、触控为主的移动设备、节省流量模式和不符合硬件条件的设备使用 2K 基础材质；WebGL 2 不可用时显示同一场景的静态渲染图。部署时须保留 `app/web/dist/assets/alpine/` 及其 `ultra/` 子目录。
+
+场景的木屋、家具、码头、独木舟、地形和水面由项目生成。植被、岩石、材质及环境光使用经处理的 Poly Haven [CC0 素材](https://polyhaven.com/license)：`fir_sapling_medium`、`rock_moss_set_01`、`grass_medium_01`、`grass_medium_02`、`fern_02`、`shrub_02`、`periwinkle_plant`、`flower_gazania`、`forest_ground_04`、`rough_wood`、`qwantani_sunset_puresky`。
+
+### 动态壁纸
+
 动态壁纸：在「壁纸类型」选择「动态壁纸」，上传 MP4 / WebM（默认最大 100MB），或填写视频直链后点「应用链接」。推荐 MP4 H.264 或 WebM VP9；视频平台页面链接不是视频直链。浅色、深色可以分别设置视频，上传文件随数据目录一起备份。
 
 视频静音循环播放，右下角可以暂停或继续；页面进入后台、预览滚出视口时暂停，系统开启「减少动态效果」时默认暂停。播放失败会退回渐变背景，设置预览会显示错误提示。动态视频至少压暗 55% 并使用稳定的白色文字，避免画面变化时文字闪跳；已有文字颜色手动配置仍有效。
@@ -854,11 +868,12 @@ pnpm test           # 主站请求、插件、服务器同步回归测试（使�
 pnpm test:extension # 扩展、四语文案、表单缓存与服务器密文接口回归
 pnpm pack:extension # 生成 chrome_plug_in-0.3.1.zip（先检查扩展语法和页面资源）
 pnpm test:browser   # 可选：真实浏览器扩展回归，环境配置见 chrome_plug_in/README.md
+pnpm test:alpine:browser # 可选：构建后用支持 WebGL 2 的浏览器验证实时风景，使用隔离数据
 ```
 
 技术栈：
 
-- **前端** Vite + React 19 + TypeScript + Tailwind CSS v4 + zustand + dnd-kit + CodeMirror 6
+- **前端** Vite + React 19 + TypeScript + Tailwind CSS v4 + zustand + dnd-kit + CodeMirror 6 + Three.js
 - **后端** Node 24 + Hono + 内置 `node:sqlite`（**零原生依赖，不需要编译**）
 - **认证** scrypt 密码哈希 + JWT access token（2h，只存内存）+ 轮换 refresh token（30d，HttpOnly Cookie）
 

@@ -108,6 +108,7 @@ function wallpaperSpec(
 
 export default function App() {
   const status = useApp((s) => s.status)
+  const needsLogin = useApp((s) => s.needsLogin)
   const errorMessage = useApp((s) => s.errorMessage)
   const settings = useApp((s) => s.settings)
   const bootstrap = useApp((s) => s.bootstrap)
@@ -170,7 +171,7 @@ export default function App() {
 
   return (
     <>
-      <Wallpaper />
+      <Wallpaper desktop={status === 'ready' && !needsLogin && /^\/(?:desktop|navigation)?\/?$/.test(location.pathname)} />
 
       {!booted && status === 'loading' ? (
         <LoadingOverlay open text="正在加载…" hint="第一次打开会慢一点" />
