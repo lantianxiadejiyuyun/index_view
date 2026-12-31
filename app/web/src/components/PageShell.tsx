@@ -19,7 +19,7 @@ export function PageShell({
   description?: ReactNode
   actions?: ReactNode
   children: ReactNode
-  wide?: boolean | 'workspace'
+  wide?: boolean | 'workspace' | 'gallery'
   /** Tool pages can use the remaining viewport for their own scrolling panes. */
   fillViewport?: boolean
   backTo?: string
@@ -29,7 +29,7 @@ export function PageShell({
   const titleTonePref = useApp((s) => s.settings.tone_page_title)
   const titleRef = useRef<HTMLDivElement>(null)
   const titleTone = useReadableTone(titleRef, titleTonePref)
-  const widthClass = wide === 'workspace' ? 'max-w-[94rem]' : wide ? 'max-w-6xl' : 'max-w-3xl'
+  const widthClass = wide === 'gallery' ? 'max-w-[126rem]' : wide === 'workspace' ? 'max-w-[94rem]' : wide ? 'max-w-6xl' : 'max-w-3xl'
 
   return (
     <div className={`page-shell flex min-h-dvh min-w-0 flex-col ${fillViewport ? 'h-dvh overflow-hidden' : ''}`}>

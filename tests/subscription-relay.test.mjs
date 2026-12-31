@@ -114,7 +114,7 @@ async function cachedSource() {
 }
 
 test('current schema preserves direct fetching defaults and relay metadata without node secrets', async () => {
-  assert.equal(h.sql.get('PRAGMA user_version').user_version, 22)
+  assert.equal(h.sql.get('PRAGMA user_version').user_version, 23)
   const direct = await source({ fetch_agent_id: null })
   assert.equal(direct.fetch_agent_id, null)
   assert.equal(direct.fetch_agent_name, null)
@@ -178,6 +178,7 @@ test('exhausted relay waits for the reset before queueing another job', async ()
   await h.runSubscriptionSchedulerTick(reset)
   assert.equal(jobs().length, 1)
   await result(await poll(), { subscription_userinfo: 'upload=0; download=1; total=100' })
+  assert.equal(h.sql.get('SELECT SUM(download) AS bytes FROM subscription_daily_traffic WHERE source_id = ?', created.id).bytes, 1)
   assert.equal(row(created.id).exhausted_at, null)
 })
 

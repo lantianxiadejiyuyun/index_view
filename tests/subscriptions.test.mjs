@@ -182,6 +182,33 @@ async function refresh(id, auth = token) {
 }
 async function listing(auth = token) { return (await request('', { auth })).json() }
 
+test('daily traffic compares valid counters across days, resets, missing usage and URL edits', async () => {
+  const created = await source()
+  const traffic = async () => (await listing()).sources[0].daily_traffic
+  await refresh(created.id)
+  assert.equal((await traffic())[0].intervals, 0)
+  const yesterday = new Date(Date.now() - 16 * 3600000).toISOString().slice(0, 10)
+  harness.sql.run('UPDATE subscription_daily_traffic SET day = ?', yesterday)
+  respond = async () => ({ ...upstream(), subscription_userinfo: null })
+  await refresh(created.id)
+  assert.equal((await traffic()).length, 1)
+  respond = async () => ({ ...upstream(), subscription_userinfo: 'upload=13;download=25' })
+  await refresh(created.id)
+  await refresh(created.id)
+  respond = async () => ({ ...upstream(), subscription_userinfo: 'upload=1;download=2' })
+  await refresh(created.id)
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+  assert.deepEqual((await traffic())[1], { day: today, upload: 4, download: 7, intervals: 3 })
+  assert.deepEqual((await listing(otherToken)).sources, [])
+  const path = '/sources/' + created.id
+  await request(path, { method: 'PUT', body: { url: 'https://another.example.test/list' } })
+  respond = async () => upstream()
+  await refresh(created.id)
+  assert.equal((await traffic())[1].intervals, 3)
+  await request(path, { method: 'DELETE' })
+  assert.equal(harness.sql.all('SELECT * FROM subscription_daily_traffic').length, 0)
+})
+
 test('traffic reset follows Beijing midnight and clamps short months', () => {
   const reset = (date, day) => new Date(harness.trafficResetAt(Date.parse(date), day)).toISOString()
   assert.equal(reset('2027-12-31T15:59:59Z', 1), '2027-12-31T16:00:00.000Z')
@@ -269,7 +296,7 @@ test('exhausted sources skip automatic and batch refresh until reset, with manua
 })
 
 test('current migration retains durable subscription tables, and creation does not fetch', async () => {
-  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 22)
+  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 23)
   const created = await source()
   assert.equal(created.refresh_interval_minutes, 60)
   assert.equal(created.proxy_count, 0)

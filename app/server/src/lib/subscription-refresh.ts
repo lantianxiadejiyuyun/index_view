@@ -1,4 +1,5 @@
 import { sql } from './db.js'
+import { recordTraffic } from './subscription-traffic.js'
 import { detectReset, pauseUntil, type ResetSettings } from './subscription-reset.js'
 import type { ParsedSubscription, SubscriptionFetchRecord, SubscriptionUsage } from './subscription-types.js'
 
@@ -41,14 +42,16 @@ export function finishSubscriptionRefresh(row: RefreshSource, now: number, attem
   const guard = [row.user_id, row.id, row.revision, row.fetch_revision, row.fetch_agent_id] as const
   const columns = 'last_error = ?, next_fetch_at = ?, updated_at = ?, fetch_history_json = ?, exhausted_at = ?, detected_reset_at = ?, reset_estimated = ?'
   const where = 'user_id = ? AND id = ? AND revision = ? AND fetch_revision = ? AND fetch_agent_id IS ?'
+  let result
   if ('error' in outcome) {
-    sql.run(`UPDATE subscription_sources SET usage_json = COALESCE(?, usage_json), ${columns} WHERE ${where}`,
+    result = sql.run(`UPDATE subscription_sources SET usage_json = COALESCE(?, usage_json), ${columns} WHERE ${where}`,
       exhausted ? JSON.stringify(usage) : null, ...metadata, ...guard)
   } else {
     const { parsed, usage } = outcome
-    sql.run(`UPDATE subscription_sources SET proxies_json = ?, proxy_count = ?, warnings_json = ?, usage_json = ?,
+    result = sql.run(`UPDATE subscription_sources SET proxies_json = ?, proxy_count = ?, warnings_json = ?, usage_json = ?,
       last_success_at = ?, ${columns} WHERE ${where}`,
       JSON.stringify(parsed.proxies), parsed.proxies.length, JSON.stringify(parsed.warnings), usage ? JSON.stringify(usage) : null,
       finished, ...metadata, ...guard)
   }
+  if (result.changes && usage && ('parsed' in outcome || exhausted)) recordTraffic(row.id, finished, usage)
 }

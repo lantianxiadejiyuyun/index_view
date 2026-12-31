@@ -20,6 +20,8 @@ export type SubscriptionFetchRecord = {
   transient: boolean
 }
 
+export type DailyTraffic = { day: string; upload: number; download: number; intervals: number }
+
 export type SubscriptionSource = {
   website: string
   fetch_history: SubscriptionFetchRecord[]
@@ -39,6 +41,7 @@ export type SubscriptionSource = {
   next_fetch_at: number | null
   last_error: string | null
   proxy_count: number
+  daily_traffic: DailyTraffic[]
   usage: SubscriptionUsage | null
   warnings: string[]
   fetching: boolean

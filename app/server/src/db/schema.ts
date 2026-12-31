@@ -500,6 +500,22 @@ const MIGRATIONS: Migration[] = [
       UPDATE subscription_sources SET reset_auto = 0 WHERE reset_day <> 1;
     `,
   },
+  {
+    version: 23,
+    name: 'subscription-daily-traffic',
+    up: `
+      CREATE TABLE subscription_daily_traffic (
+        source_id INTEGER NOT NULL REFERENCES subscription_sources(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        upload INTEGER NOT NULL,
+        download INTEGER NOT NULL,
+        last_upload INTEGER,
+        last_download INTEGER,
+        intervals INTEGER NOT NULL,
+        PRIMARY KEY (source_id, day)
+      ) WITHOUT ROWID;
+    `,
+  },
 ]
 export const DEFAULT_SETTINGS: Record<string, string> = {
   site_title: '我的导航',

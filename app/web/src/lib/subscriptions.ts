@@ -32,6 +32,7 @@ export type SubscriptionSource = {
   next_fetch_at: number | null
   last_error: string | null
   proxy_count: number
+  daily_traffic: { day: string; upload: number; download: number; intervals: number }[]
   usage: SubscriptionUsage | null
   warnings: string[]
   fetching: boolean

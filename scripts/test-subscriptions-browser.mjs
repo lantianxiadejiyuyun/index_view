@@ -103,6 +103,13 @@ try {
   assert.equal(await source.getByRole('progressbar').getAttribute('aria-valuenow'), '25')
   assert.equal(pulls, 1)
   await page.screenshot({ path: path.join(ROOT, '.tmp/subscriptions-desktop.png'), fullPage: true, animations: 'disabled' })
+  const grid = page.locator('#subscriptions-sources-panel > .grid')
+  for (const [width, columns] of [[390, 1], [820, 2], [1160, 3], [1500, 4], [1920, 5], [2560, 5]]) {
+    await page.setViewportSize({ width, height: 1000 })
+    assert.equal(await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), columns, `grid at ${width}px`)
+    assert.ok(await source.evaluate(element => element.scrollWidth <= element.clientWidth))
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 })
   console.log('PASS: source creation, remarks, manual fetch, traffic and expiry countdown')
 
   // Drive the real scheduler with an overdue persisted timestamp, without waiting five minutes.
@@ -120,6 +127,14 @@ try {
   assert.match(await source.innerText(), /恢复/)
   assert.equal(harness.sql.get('SELECT reset_day FROM subscription_sources').reset_day, 15)
   assert.ok(await page.getByRole('button', { name: '拉取全部启用源' }).isDisabled())
+  await page.getByRole('tab', { name: '每日流量' }).click()
+  const traffic = page.locator('#subscriptions-traffic-panel')
+  assert.equal(await traffic.locator('dd').first().innerText(), '75 GiB')
+  await traffic.getByRole('button', { name: '30 天' }).click()
+  assert.equal(await traffic.locator('button[aria-label]').count(), 30)
+  await traffic.locator('button[aria-label]').first().click()
+  await traffic.getByText('暂无数据').waitFor()
+  await page.getByRole('tab', { name: '订阅源', exact: true }).click()
   exhausted = false
   await source.getByRole('button', { name: '立即拉取', exact: true }).click()
   await source.getByText('定时拉取中').waitFor()

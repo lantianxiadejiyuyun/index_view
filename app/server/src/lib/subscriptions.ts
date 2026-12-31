@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { sql } from './db.js'
 import { fetchSubscription, TransientFetchError, validateSubscriptionUrl } from './subscription-fetch.js'
+import { dailyTraffic } from './subscription-traffic.js'
 import { finishSubscriptionRefresh, type RefreshSource } from './subscription-refresh.js'
 import { pauseUntil } from './subscription-reset.js'
 import { buildSubscriptionOutput, normalizeSubscriptionRules, parseSubscription, parseSubscriptionUsage, subscriptionGroupNodes } from './subscription-codec.js'
@@ -100,7 +101,7 @@ function profileRow(userId: number, id: number): ProfileRow {
   if (!row) throw new SubscriptionError('订阅配置不存在', 404)
   return row
 }
-function sourceView(row: SourceMetadataRow): SubscriptionSource {
+function sourceView(row: SourceMetadataRow, traffic = dailyTraffic(row.user_id, row.id)): SubscriptionSource {
   const relay = subscriptionRelayState(row.id, row.fetch_agent_id)
   const fetchStatus = row.fetch_agent_id === null && inflight.has(keyOf(row.user_id, row.id)) ? 'fetching' : relay.status
   return {
@@ -112,6 +113,7 @@ function sourceView(row: SourceMetadataRow): SubscriptionSource {
     next_fetch_at: row.next_fetch_at, last_error: row.last_error,
     fetch_history: JSON.parse(row.fetch_history_json) as SubscriptionSource['fetch_history'],
     proxy_count: row.proxy_count,
+    daily_traffic: traffic.get(row.id) ?? [],
     usage: row.usage_json ? JSON.parse(row.usage_json) as SubscriptionUsage : null,
     warnings: JSON.parse(row.warnings_json) as string[], fetching: fetchStatus !== 'idle',
     fetch_agent_id: row.fetch_agent_id, fetch_agent_name: relay.name, fetch_status: fetchStatus,
@@ -136,11 +138,12 @@ function selectedSources(userId: number, value: unknown): number[] {
 }
 
 export function listSubscriptionSources(userId: number): SubscriptionSource[] {
+  const traffic = dailyTraffic(userId)
   // List polling needs metadata only, not every source's potentially large node cache.
   return sql.all<SourceMetadataRow>(`SELECT id, user_id, name, url, website, note, enabled, refresh_interval_minutes,
     proxy_count, warnings_json, usage_json, last_attempt_at, last_success_at, next_fetch_at, reset_day, exhausted_at,
     reset_auto, detected_reset_at, reset_estimated,
-    last_error, fetch_history_json, created_at, updated_at, fetch_agent_id FROM subscription_sources WHERE user_id = ? ORDER BY id DESC`, userId).map(sourceView)
+    last_error, fetch_history_json, created_at, updated_at, fetch_agent_id FROM subscription_sources WHERE user_id = ? ORDER BY id DESC`, userId).map(row => sourceView(row, traffic))
 }
 export function listSubscriptionProfiles(userId: number): SubscriptionProfile[] {
   return sql.all<ProfileRow>('SELECT * FROM subscription_profiles WHERE user_id = ? ORDER BY id DESC', userId).map(profileView)
@@ -217,6 +220,7 @@ export function updateSubscriptionSource(userId: number, id: number, body: Body)
   // Configuration revision is independent of timestamps and refreshes, so even
   // two edits within one millisecond invalidate an old HTTP response.
   sql.tx(() => {
+    if (urlChanged) sql.run('UPDATE subscription_daily_traffic SET last_upload = NULL, last_download = NULL WHERE source_id = ?', id)
     sql.run(`UPDATE subscription_sources SET name = ?, url = ?, website = ?, note = ?, enabled = ?, fetch_agent_id = ?,
       refresh_interval_minutes = ?, next_fetch_at = ?, revision = revision + 1, updated_at = ?, reset_day = ?, exhausted_at = ?,
       reset_auto = ?, detected_reset_at = ?, reset_estimated = ?,
@@ -344,7 +348,7 @@ function refreshOne(userId: number, id: number, options: RefreshOptions = {}): P
       const error = (err instanceof Error ? err.message : '拉取订阅失败').slice(0, 1000)
       outcome = { error, usage, transient: err instanceof TransientFetchError }
     }
-    finishSubscriptionRefresh(current, Date.now(), attempts, outcome, header)
+    sql.tx(() => finishSubscriptionRefresh(current, Date.now(), attempts, outcome, header))
   }).finally(() => { inflight.delete(key) })
   inflight.set(key, task)
   return task
