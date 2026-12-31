@@ -477,6 +477,19 @@ const MIGRATIONS: Migration[] = [
     name: 'subscription-website',
     up: `ALTER TABLE subscription_sources ADD COLUMN website TEXT NOT NULL DEFAULT '';`,
   },
+  {
+    version: 21,
+    name: 'subscription-traffic-reset',
+    up: `
+      ALTER TABLE subscription_sources ADD COLUMN reset_day INTEGER NOT NULL DEFAULT 1 CHECK(reset_day BETWEEN 1 AND 31);
+      ALTER TABLE subscription_sources ADD COLUMN exhausted_at INTEGER;
+      UPDATE subscription_sources SET exhausted_at = last_success_at
+        WHERE json_extract(usage_json, '$.total') > 0
+          AND json_extract(usage_json, '$.upload') + json_extract(usage_json, '$.download') >= json_extract(usage_json, '$.total');
+      UPDATE subscription_sources SET next_fetch_at = unixepoch(exhausted_at / 1000, 'unixepoch', '+8 hours', 'start of month', '+1 month', '-8 hours') * 1000
+        WHERE enabled = 1 AND exhausted_at IS NOT NULL;
+    `,
+  },
 ]
 export const DEFAULT_SETTINGS: Record<string, string> = {
   site_title: '我的导航',

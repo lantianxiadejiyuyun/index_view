@@ -9,7 +9,7 @@ import { ProfileEditor, SourceEditor } from '../components/subscriptions/Editors
 import { copySubscriptionText, OutputWarnings, SubscriptionPreview } from '../components/subscriptions/Preview.tsx'
 import { errorMessage } from '../lib/api.ts'
 import {
-  OUTPUT_FORMATS, formatExpiry, formatNextRefresh, formatTimestamp, relayTransportLabel, sourceInput, sourceFetchMethod, sourceFetchProgress, sourceRefreshFeedback,
+  OUTPUT_FORMATS, waitingForReset, formatExpiry, formatNextRefresh, formatTimestamp, relayTransportLabel, sourceInput, sourceFetchMethod, sourceFetchProgress, sourceRefreshFeedback,
   subscriptionFeedUrl, subscriptions, usageSummary,
   type ProfileInput, type SourceInput, type SubscriptionFormat, type SubscriptionProfile, type SubscriptionRelayNode, type SubscriptionSource,
 } from '../lib/subscriptions.ts'
@@ -33,6 +33,7 @@ function SourceCard({ source, relayNode, now, busy, refreshing, onEdit, onRefres
   onToggle: () => void
   onRemove: () => void
 }) {
+  const waiting = waitingForReset(source, now)
   const usage = usageSummary(source.usage)
   const [browsing, setBrowsing] = useState(false)
   const expiry = formatExpiry(source.usage?.expires_at, now)
@@ -43,7 +44,7 @@ function SourceCard({ source, relayNode, now, busy, refreshing, onEdit, onRefres
     <article className="glass min-w-0 rounded-3xl p-4 sm:p-5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0"><h3 className="break-words text-base font-semibold text-fg">{source.name}</h3><p className="mt-1 truncate text-xs text-fg/45">{host}</p></div>
-        <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-medium ${source.enabled ? 'bg-success/10 text-success' : 'bg-line/10 text-fg/45'}`}>{source.enabled ? '定时拉取中' : '定时已暂停'}</span>
+        <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-medium ${waiting ? 'bg-danger/10 text-danger' : source.enabled ? 'bg-success/10 text-success' : 'bg-line/10 text-fg/45'}`}>{waiting ? '流量耗尽 · 等待重置' : source.enabled ? '定时拉取中' : '定时已暂停'}</span>
       </div>
       {source.note && <p className="mt-3 whitespace-pre-wrap break-words text-xs leading-relaxed text-fg/60">{source.note}</p>}
       <p className="mt-3 break-words text-xs text-fg/55">拉取方式：{sourceFetchMethod(source)}</p>
@@ -223,14 +224,16 @@ export function SubscriptionsPage() {
   async function refreshAll() {
     await mutate('refresh-all', (signal) => subscriptions.refreshAll(signal), ({ sources: result }) => {
       setSources((items) => result.reduce((list, source) => upsert(list, source), items))
-      const pending = result.filter((source) => source.enabled && sourceFetchProgress(source)).length
-      const failed = result.filter((source) => source.enabled && !sourceFetchProgress(source) && source.last_error).length
+      const skipped = new Set(sources.filter(source => waitingForReset(source, now)).map(source => source.id))
+      const refreshed = result.filter(source => source.enabled && !skipped.has(source.id))
+      const pending = refreshed.filter(source => sourceFetchProgress(source)).length
+      const failed = refreshed.filter((source) => !sourceFetchProgress(source) && source.last_error).length
       if (pending) {
         const message = `${pending} 个订阅源正在拉取或等待探针回传${failed ? `；${failed} 个订阅源拉取失败，请查看提示` : '，结果将自动更新'}`
         if (failed) toast.error(message)
         else toast.info(message)
       } else if (failed) toast.error(`拉取完成，${failed} 个订阅源仍有错误，请查看提示`)
-      else toast.success('已拉取全部启用的订阅源')
+      else toast.success(skipped.size ? `拉取完成，跳过 ${skipped.size} 个等待流量重置的源` : '已拉取全部启用的订阅源')
     })
   }
   function removeSource(source: SubscriptionSource) {
@@ -262,10 +265,10 @@ export function SubscriptionsPage() {
         {error && <div role="alert" className="glass flex items-start gap-2 rounded-2xl border border-danger/20 p-4 text-sm text-danger"><TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden /><div className="min-w-0"><p className="break-words">{error}</p><p className="mt-1 text-xs opacity-70">已显示的数据和正在编辑的表单会保留。</p><button type="button" className="mt-2 underline underline-offset-4" onClick={() => void load()} disabled={checking || Boolean(busy)}>重新读取</button></div></div>}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="glass flex gap-1 rounded-2xl p-1" role="tablist" aria-label="订阅中心视图"><button id="subscriptions-sources-tab" type="button" role="tab" aria-selected={tab === 'sources'} aria-controls="subscriptions-sources-panel" onClick={() => setTab('sources')} className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs transition ${tab === 'sources' ? 'bg-line/15 font-medium text-fg' : 'text-fg/55 hover:text-fg'}`}><Rss className="size-3.5" aria-hidden />订阅源</button><button id="subscriptions-profiles-tab" type="button" role="tab" aria-selected={tab === 'profiles'} aria-controls="subscriptions-profiles-panel" onClick={() => setTab('profiles')} className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs transition ${tab === 'profiles' ? 'bg-line/15 font-medium text-fg' : 'text-fg/55 hover:text-fg'}`}><Layers className="size-3.5" aria-hidden />封装配置</button></div>
-          <div className="flex flex-wrap gap-2"><Link className={`${btnGhost} glass px-3 py-2 text-xs`} to="/subscriptions/routing">管理分组与规则</Link>{tab === 'sources' ? <><button type="button" className={`${btnGhost} glass px-3 py-2 text-xs`} disabled={Boolean(busy) || enabledSources === 0 || sources.some((source) => source.fetching)} onClick={() => act(refreshAll)}>{busy === 'refresh-all' ? <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden /> : <RefreshCw className="mr-1.5 inline size-3.5" aria-hidden />}拉取全部启用源</button><button type="button" className={`${btnPrimary} px-3 py-2 text-xs`} disabled={Boolean(busy)} onClick={() => setSourceEditor(null)}><Plus className="mr-1 inline size-3.5" aria-hidden />添加订阅源</button></> : <button type="button" className={`${btnPrimary} px-3 py-2 text-xs`} disabled={Boolean(busy) || sources.length === 0} onClick={() => setProfileEditor(null)}><Plus className="mr-1 inline size-3.5" aria-hidden />新建封装配置</button>}</div>
+          <div className="flex flex-wrap gap-2"><Link className={`${btnGhost} glass px-3 py-2 text-xs`} to="/subscriptions/routing">管理分组与规则</Link>{tab === 'sources' ? <><button type="button" className={`${btnGhost} glass px-3 py-2 text-xs`} disabled={Boolean(busy) || !sources.some(source => source.enabled && !waitingForReset(source, now)) || sources.some((source) => source.fetching)} onClick={() => act(refreshAll)}>{busy === 'refresh-all' ? <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden /> : <RefreshCw className="mr-1.5 inline size-3.5" aria-hidden />}拉取全部启用源</button><button type="button" className={`${btnPrimary} px-3 py-2 text-xs`} disabled={Boolean(busy)} onClick={() => setSourceEditor(null)}><Plus className="mr-1 inline size-3.5" aria-hidden />添加订阅源</button></> : <button type="button" className={`${btnPrimary} px-3 py-2 text-xs`} disabled={Boolean(busy) || sources.length === 0} onClick={() => setProfileEditor(null)}><Plus className="mr-1 inline size-3.5" aria-hidden />新建封装配置</button>}</div>
         </div>
         {loading ? <div role="status" className="glass flex min-h-48 items-center justify-center gap-2 rounded-3xl text-sm text-fg/55"><Loader2 className="size-5 animate-spin" aria-hidden />正在读取订阅中心…</div> : tab === 'sources' ? <section id="subscriptions-sources-panel" role="tabpanel" aria-labelledby="subscriptions-sources-tab">
-          {sources.length === 0 ? <div className="glass rounded-3xl px-5 py-12 text-center"><Database className="mx-auto mb-3 size-9 text-fg/25" aria-hidden /><h2 className="text-base font-medium text-fg/80">添加你的第一个订阅源</h2><p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-fg/50">保存订阅地址和刷新间隔，再将多个源组合为自己的 Clash / Mihomo 配置。</p><button type="button" className={`${btnPrimary} mt-5`} disabled={Boolean(busy)} onClick={() => setSourceEditor(null)}>添加订阅源</button></div> : <div className="grid gap-4 md:grid-cols-2">{sources.map((source) => <SourceCard key={source.id} source={source} relayNode={relayNodes.find((node) => node.id === source.fetch_agent_id)} now={now} busy={Boolean(busy)} refreshing={busy === `refresh-${source.id}` || busy === 'refresh-all' && source.enabled} onEdit={() => setSourceEditor(source)} onRefresh={() => act(() => refreshSource(source))} onToggle={() => act(() => mutate('source-toggle', (signal) => subscriptions.saveSource(source.id, { ...sourceInput(source), enabled: !source.enabled }, signal), ({ source: next }) => setSources((items) => upsert(items, next)), source.enabled ? '已暂停定时拉取，缓存继续可用' : '已启用定时拉取'))} onRemove={() => removeSource(source)} />)}</div>}
+          {sources.length === 0 ? <div className="glass rounded-3xl px-5 py-12 text-center"><Database className="mx-auto mb-3 size-9 text-fg/25" aria-hidden /><h2 className="text-base font-medium text-fg/80">添加你的第一个订阅源</h2><p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-fg/50">保存订阅地址和刷新间隔，再将多个源组合为自己的 Clash / Mihomo 配置。</p><button type="button" className={`${btnPrimary} mt-5`} disabled={Boolean(busy)} onClick={() => setSourceEditor(null)}>添加订阅源</button></div> : <div className="grid gap-4 md:grid-cols-2">{sources.map((source) => <SourceCard key={source.id} source={source} relayNode={relayNodes.find((node) => node.id === source.fetch_agent_id)} now={now} busy={Boolean(busy)} refreshing={busy === `refresh-${source.id}` || busy === 'refresh-all' && source.enabled && !waitingForReset(source, now)} onEdit={() => setSourceEditor(source)} onRefresh={() => act(() => refreshSource(source))} onToggle={() => act(() => mutate('source-toggle', (signal) => subscriptions.saveSource(source.id, { ...sourceInput(source), enabled: !source.enabled }, signal), ({ source: next }) => setSources((items) => upsert(items, next)), source.enabled ? '已暂停定时拉取，缓存继续可用' : '已启用定时拉取'))} onRemove={() => removeSource(source)} />)}</div>}
         </section> : <section id="subscriptions-profiles-panel" role="tabpanel" aria-labelledby="subscriptions-profiles-tab">
           {profiles.length === 0 ? <div className="glass rounded-3xl px-5 py-12 text-center"><Layers className="mx-auto mb-3 size-9 text-fg/25" aria-hidden /><h2 className="text-base font-medium text-fg/80">组合一份自己的订阅</h2><p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-fg/50">选择多个源，筛选节点、调整名称和路由规则，生成三种格式的分享链接。</p>{sources.length === 0 ? <button type="button" className={`${btnPrimary} mt-5`} onClick={() => { setTab('sources'); setSourceEditor(null) }}>先添加订阅源</button> : <button type="button" className={`${btnPrimary} mt-5`} disabled={Boolean(busy)} onClick={() => setProfileEditor(null)}>新建封装配置</button>}</div> : <div className="grid gap-4 md:grid-cols-2">{profiles.map((profile) => <ProfileCard key={profile.id} profile={profile} sources={sources} busy={Boolean(busy)} onEdit={() => setProfileEditor(profile)} onPreview={() => setPreviewId(profile.id)} onToggle={() => act(() => mutate('profile-toggle', (signal) => subscriptions.saveProfile(profile.id, { enabled: !profile.enabled }, signal), ({ profile: next }) => setProfiles((items) => upsert(items, next)), profile.enabled ? '分享链接已停用' : '分享链接已启用'))} onRotate={() => rotate(profile)} onRemove={() => removeProfile(profile)} onCopy={(format) => void copyFeed(profile, format)} />)}</div>}
         </section>}

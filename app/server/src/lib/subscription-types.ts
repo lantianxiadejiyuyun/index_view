@@ -29,6 +29,8 @@ export type SubscriptionSource = {
   note: string
   enabled: boolean
   refresh_interval_minutes: number
+  reset_day: number
+  traffic_reset_at: number | null
   last_attempt_at: number | null
   last_success_at: number | null
   next_fetch_at: number | null

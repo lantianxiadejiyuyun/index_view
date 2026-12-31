@@ -114,7 +114,7 @@ async function cachedSource() {
 }
 
 test('current schema preserves direct fetching defaults and relay metadata without node secrets', async () => {
-  assert.equal(h.sql.get('PRAGMA user_version').user_version, 20)
+  assert.equal(h.sql.get('PRAGMA user_version').user_version, 21)
   const direct = await source({ fetch_agent_id: null })
   assert.equal(direct.fetch_agent_id, null)
   assert.equal(direct.fetch_agent_name, null)
@@ -154,6 +154,21 @@ test('source selection validates push node authorization while preserving accoun
   assert.equal((await request(`/sources/${created.id}/refresh`, { method: 'POST', auth: otherToken })).status, 404)
   assert.equal((await request(`/sources/${created.id}`, { method: 'PUT', auth: otherToken, body: { fetch_agent_id: otherNode.id } })).status, 404)
   assert.equal(jobs().length, 0)
+})
+
+test('exhausted relay waits for the reset before queueing another job', async () => {
+  const created = await source({ reset_day: 15 })
+  await refresh(created.id)
+  await result(await poll(), { subscription_userinfo: 'upload=20; download=90; total=100' })
+  const reset = row(created.id).next_fetch_at
+  assert.ok(reset > Date.now())
+  await request('/refresh', { method: 'POST' })
+  await h.runSubscriptionSchedulerTick(reset - 1)
+  assert.equal(jobs().length, 0)
+  await h.runSubscriptionSchedulerTick(reset)
+  assert.equal(jobs().length, 1)
+  await result(await poll(), { subscription_userinfo: 'upload=0; download=1; total=100' })
+  assert.equal(row(created.id).exhausted_at, null)
 })
 
 test('manual refresh queues once, atomically leases once, and server parses content and traffic', async () => {

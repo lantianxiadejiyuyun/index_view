@@ -22,6 +22,8 @@ export type SubscriptionSource = {
   note: string
   enabled: boolean
   refresh_interval_minutes: number
+  reset_day: number
+  traffic_reset_at: number | null
   last_attempt_at: number | null
   last_success_at: number | null
   next_fetch_at: number | null
@@ -102,7 +104,7 @@ export type SubscriptionRelayNode = {
   relay_transport?: 'wss' | 'https-poll' | null
   relay_connected?: boolean
 }
-export type SourceInput = Pick<SubscriptionSource, 'name' | 'url' | 'website' | 'note' | 'enabled' | 'refresh_interval_minutes' | 'fetch_agent_id'>
+export type SourceInput = Pick<SubscriptionSource, 'name' | 'url' | 'website' | 'note' | 'enabled' | 'refresh_interval_minutes' | 'reset_day' | 'fetch_agent_id'>
 export type ProfileInput = Pick<SubscriptionProfile, 'name' | 'note' | 'source_ids' | 'rules' | 'enabled'>
 export type SubscriptionFormat = 'clash' | 'links' | 'base64'
 export type SourceNamePosition = 'prepend' | 'append' | 'none'
@@ -254,7 +256,7 @@ export function canApplyImportedRules(output: RuleImportResult): boolean {
 }
 
 export function sourceInput(source: SubscriptionSource): SourceInput {
-  return { name: source.name, url: source.url, website: source.website ?? '', note: source.note, enabled: source.enabled, refresh_interval_minutes: source.refresh_interval_minutes, fetch_agent_id: source.fetch_agent_id ?? null }
+  return { name: source.name, url: source.url, website: source.website ?? '', note: source.note, enabled: source.enabled, reset_day: source.reset_day ?? 1, refresh_interval_minutes: source.refresh_interval_minutes, fetch_agent_id: source.fetch_agent_id ?? null }
 }
 
 export function sourceFetchMethod(source: SubscriptionSource): string {
@@ -379,10 +381,15 @@ export function formatTimestamp(value: number | null | undefined, empty = '尚�
   return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : empty
 }
 
+export function waitingForReset(source: SubscriptionSource, now: number) {
+  return source.enabled && (source.traffic_reset_at ?? 0) > now
+}
+
 export function formatNextRefresh(source: SubscriptionSource, now: number): string {
   const progress = sourceFetchProgress(source)
   if (progress) return progress
   if (!source.enabled) return '已暂停定时拉取'
+  if (waitingForReset(source, now)) return `${formatTimestamp(source.traffic_reset_at)} 恢复`
   if (source.next_fetch_at === null) return '等待服务器调度'
   return source.next_fetch_at <= now ? '即将拉取' : `${formatDuration(source.next_fetch_at - now)} 后`
 }

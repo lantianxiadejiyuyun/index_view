@@ -49,6 +49,7 @@ before(async () => {
       contents: `
         export { subscriptionRoutes } from './src/routes/subscriptions.ts';
         export * from './src/lib/subscriptions.ts';
+        export { trafficResetAt } from './src/lib/subscription-refresh.ts';
         export { TransientFetchError } from './src/lib/subscription-fetch.js';
         export { sql, closeDb } from './src/lib/db.ts';
         export { initDatabase } from './src/db/schema.ts';
@@ -181,8 +182,53 @@ async function refresh(id, auth = token) {
 }
 async function listing(auth = token) { return (await request('', { auth })).json() }
 
+test('traffic reset follows Beijing midnight and clamps short months', () => {
+  const reset = (date, day) => new Date(harness.trafficResetAt(Date.parse(date), day)).toISOString()
+  assert.equal(reset('2027-12-31T15:59:59Z', 1), '2027-12-31T16:00:00.000Z')
+  assert.equal(reset('2027-12-31T16:00:00Z', 1), '2028-01-31T16:00:00.000Z')
+  assert.equal(reset('2028-02-02T00:00:00Z', 31), '2028-02-28T16:00:00.000Z')
+  assert.equal(reset('2027-02-27T16:00:00Z', 31), '2027-03-30T16:00:00.000Z')
+})
+
+test('exhausted sources skip automatic and batch refresh until reset, with manual recovery', async () => {
+  const created = await source()
+  assert.equal(created.reset_day, 1)
+  const path = `/sources/${created.id}`
+  const edit = async body => (await (await request(path, { method: 'PUT', body })).json()).source
+  const check = async () => (await (await refresh(created.id)).json()).source
+  respond = async () => ({ ...upstream(), subscription_userinfo: 'upload=10; download=90; total=100; expire=2000000000' })
+  const paused = await check()
+  assert.equal(paused.enabled, true)
+  assert.ok(paused.traffic_reset_at > Date.now())
+  assert.equal(paused.next_fetch_at, paused.traffic_reset_at)
+  assert.equal((await edit({ enabled: false })).next_fetch_at, null)
+  assert.equal((await edit({ enabled: true, refresh_interval_minutes: 5 })).next_fetch_at, paused.next_fetch_at)
+  await request('/refresh', { method: 'POST' })
+  await harness.runSubscriptionSchedulerTick(paused.next_fetch_at - 1)
+  assert.equal(calls.length, 1)
+  respond = async () => upstream()
+  await harness.runSubscriptionSchedulerTick(paused.next_fetch_at)
+  assert.equal(calls.length, 2)
+  assert.equal((await listing()).sources[0].traffic_reset_at, null)
+  respond = async () => ({ text: 'invalid', subscription_userinfo: 'upload=11; download=90; total=100' })
+  const empty = await check()
+  assert.ok(empty.last_error)
+  assert.equal(empty.proxy_count, 1)
+  assert.equal(empty.next_fetch_at, empty.traffic_reset_at)
+  const adjusted = await edit({ reset_day: 31 })
+  assert.equal(adjusted.next_fetch_at, harness.trafficResetAt(empty.last_attempt_at, 31))
+  respond = async () => { throw new Error('temporary') }
+  assert.equal((await check()).next_fetch_at, adjusted.next_fetch_at)
+  respond = async () => upstream()
+  assert.equal((await check()).traffic_reset_at, null)
+  for (const header of ['upload=20;download=20;total=0', 'download=120;total=100', null]) {
+    respond = async () => ({ ...upstream(), subscription_userinfo: header })
+    assert.equal((await check()).traffic_reset_at, null)
+  }
+})
+
 test('current migration retains durable subscription tables, and creation does not fetch', async () => {
-  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 20)
+  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 21)
   const created = await source()
   assert.equal(created.refresh_interval_minutes, 60)
   assert.equal(created.proxy_count, 0)
@@ -340,6 +386,7 @@ test('validations reject invalid intervals, addresses, names, booleans and IDs b
   for (const patch of [
     { name: '' }, { name: 'x'.repeat(101) }, { note: 'x'.repeat(2001) },
     { url: 'file:///private' }, { url: 'https://u:p@source.example.test/' }, { url: 'https://source.example.test/#fragment' },
+    { reset_day: 0 }, { reset_day: 32 }, { reset_day: 1.5 }, { reset_day: '1' },
     { refresh_interval_minutes: 4 }, { refresh_interval_minutes: 10081 }, { refresh_interval_minutes: 5.5 },
     { refresh_interval_minutes: '60' }, { enabled: 'false' },
   ]) {

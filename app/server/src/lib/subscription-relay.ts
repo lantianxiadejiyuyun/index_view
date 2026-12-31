@@ -268,14 +268,14 @@ export function acceptSubscriptionRelay(body: Body, key: string | undefined): { 
       finishSubscriptionRefresh(row, now, attempts, { error: message, transient })
     } else {
       let outcome
+      const usage = parseSubscriptionUsage(typeof body.subscription_userinfo === 'string' ? body.subscription_userinfo : null)
       try {
         const parsed = parseSubscription(content!)
         if (!parsed.proxies.length) throw new Error()
-        const usage = parseSubscriptionUsage(typeof body.subscription_userinfo === 'string' ? body.subscription_userinfo : null)
         outcome = { parsed, usage }
       } catch {
         // Never echo untrusted probe content or native errors into history.
-        outcome = { error: '探针回传的订阅无法解析或没有可用节点，请检查上游订阅格式' }
+        outcome = { usage, error: '探针回传的订阅无法解析或没有可用节点，请检查上游订阅格式' }
       }
       finishSubscriptionRefresh(row, now, attempts, outcome)
     }

@@ -50,11 +50,12 @@ for (const key of ['show_weather', 'show_hitokoto']) harness.sql.run('UPDATE set
 
 let pulls = 0
 let upstreamFail = false
+let exhausted = false
 const upstream = http.createServer((_req, res) => {
   pulls++
   if (upstreamFail) { res.writeHead(503); res.end('temporary test failure'); return }
   res.setHeader('Content-Type', 'application/yaml')
-  res.setHeader('subscription-userinfo', `upload=1073741824; download=25769803776; total=107374182400; expire=${Math.floor(Date.now() / 1000) + 172800}`)
+  res.setHeader('subscription-userinfo', `upload=1073741824; download=${exhausted ? 99 * 2 ** 30 : 24 * 2 ** 30}; total=107374182400; expire=${Math.floor(Date.now() / 1000) + 172800}`)
   res.end('proxies:\n  - name: Tokyo test\n    type: ss\n    server: proxy.example.com\n    port: 443\n    cipher: aes-128-gcm\n    password: synthetic-password\n  - name: Tokyo duplicate\n    type: ss\n    server: proxy.example.com\n    port: 443\n    cipher: aes-128-gcm\n    password: synthetic-password\n')
 })
 await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
@@ -91,6 +92,7 @@ try {
   await page.locator('#subscription-source-url').fill(sourceUrl)
   await page.locator('#subscription-source-note').fill('浏览器测试：100 GiB 套餐')
   await page.locator('#subscription-source-interval').fill('5')
+  await page.getByLabel('每月流量重置日').selectOption('15')
   await page.getByRole('button', { name: '保存订阅源', exact: true }).click()
   const source = page.locator('article').filter({ has: page.getByRole('heading', { name: '日常订阅', exact: true }) })
   await source.getByRole('button', { name: '立即拉取', exact: true }).click()
@@ -108,11 +110,22 @@ try {
   await harness.runSubscriptionSchedulerTick()
   assert.equal(pulls, 2)
   assert.ok(harness.sql.get('SELECT next_fetch_at FROM subscription_sources').next_fetch_at > Date.now())
+  exhausted = true
+  await source.getByRole('button', { name: '立即拉取', exact: true }).click()
+  await source.getByText('流量耗尽 · 等待重置').waitFor()
+  assert.match(await source.innerText(), /恢复/)
+  assert.equal(harness.sql.get('SELECT reset_day FROM subscription_sources').reset_day, 15)
+  assert.ok(await page.getByRole('button', { name: '拉取全部启用源' }).isDisabled())
+  exhausted = false
+  await source.getByRole('button', { name: '立即拉取', exact: true }).click()
+  await source.getByText('定时拉取中').waitFor()
+  assert.equal(pulls, 4)
+  console.log('PASS: monthly traffic suspension and early recovery')
   await source.getByRole('button', { name: '暂停定时', exact: true }).click()
   await source.getByRole('button', { name: '开启定时', exact: true }).waitFor()
   harness.sql.run('UPDATE subscription_sources SET next_fetch_at = ?', Date.now() - 1000)
   await harness.runSubscriptionSchedulerTick()
-  assert.equal(pulls, 2)
+  assert.equal(pulls, 4)
   // Pausing only affects scheduled work; a failed manual refresh must retain valid cache.
   upstreamFail = true
   await source.getByRole('button', { name: '立即拉取', exact: true }).click()
