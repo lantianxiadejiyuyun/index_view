@@ -24,6 +24,7 @@ export function SourceEditor({ source, relayNodes, onSave, onClose }: {
   const [website, setWebsite] = useState(source?.website ?? '')
   const [note, setNote] = useState(source?.note ?? '')
   const [enabled, setEnabled] = useState(source?.enabled ?? true)
+  const [resetAuto, setResetAuto] = useState(source?.reset_auto ?? true)
   const [resetDay, setResetDay] = useState(String(source?.reset_day ?? 1))
   const [interval, setInterval] = useState(String(source?.refresh_interval_minutes ?? 60))
   const [fetchAgentId, setFetchAgentId] = useState<number | null>(source?.fetch_agent_id ?? null)
@@ -45,7 +46,7 @@ export function SourceEditor({ source, relayNodes, onSave, onClose }: {
     setSaving(true)
     setError(null)
     try {
-      await onSave({ name: name.trim(), url: url.trim(), website: website.trim(), note: note.trim(), enabled, reset_day: Number(resetDay), refresh_interval_minutes: minutes, fetch_agent_id: fetchAgentId })
+      await onSave({ name: name.trim(), url: url.trim(), website: website.trim(), note: note.trim(), enabled, reset_auto: resetAuto, reset_day: Number(resetDay), refresh_interval_minutes: minutes, fetch_agent_id: fetchAgentId })
     } catch (err) {
       if (!(err instanceof Error && err.name === 'AbortError')) setError(errorMessage(err, '保存订阅源失败'))
     } finally {
@@ -79,11 +80,12 @@ export function SourceEditor({ source, relayNodes, onSave, onClose }: {
           <div><label className={labelClass} htmlFor="subscription-source-note">备注</label><textarea id="subscription-source-note" className={fieldClass} value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} placeholder="套餐、用途或其他说明" /></div>
           <div><label className={labelClass} htmlFor="subscription-source-interval">定时拉取间隔（分钟）</label><input id="subscription-source-interval" className={fieldClass} type="number" min={5} max={10080} step={1} value={interval} onChange={(e) => setInterval(e.target.value)} required /><p className={hintClass}>5 分钟到 7 天。服务器负责定时拉取，关闭页面后仍会继续。</p></div>
           <div>
-            <label className={labelClass} htmlFor="subscription-reset-day">每月流量重置日</label>
+            <label className={checkClass}><input type="checkbox" className="size-4 accent-brand-500" checked={resetAuto} onChange={event => setResetAuto(event.target.checked)} />自动识别流量重置时间</label>
+            <label className={labelClass} htmlFor="subscription-reset-day">每月流量重置日{resetAuto && '（未识别时使用）'}</label>
             <select id="subscription-reset-day" className={fieldClass} value={resetDay} onChange={event => setResetDay(event.target.value)}>
               {Array.from({ length: 31 }, (_, index) => <option key={index} value={index + 1}>{index + 1} 日</option>)}
             </select>
-            <p className={hintClass}>流量耗尽后暂停定时和批量拉取，重置日北京时间 00:00 自动恢复。当月没有该日期时按月末处理。</p>
+            <p className={hintClass}>{resetAuto && '优先使用订阅提供的重置时间，只有剩余天数时按北京时间估算。'}流量耗尽后暂停定时和批量拉取。手动日期按北京时间 00:00 恢复，短月取月末。</p>
           </div>
           <label className={checkClass}><input type="checkbox" className="size-4 accent-brand-500" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />启用定时拉取</label>
           <p className={hintClass}>暂停定时拉取后，已有缓存仍可用于封装，也可以手动拉取。</p>

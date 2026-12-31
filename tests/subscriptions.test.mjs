@@ -49,7 +49,7 @@ before(async () => {
       contents: `
         export { subscriptionRoutes } from './src/routes/subscriptions.ts';
         export * from './src/lib/subscriptions.ts';
-        export { trafficResetAt } from './src/lib/subscription-refresh.ts';
+        export { trafficResetAt, detectReset } from './src/lib/subscription-reset.ts';
         export { TransientFetchError } from './src/lib/subscription-fetch.js';
         export { sql, closeDb } from './src/lib/db.ts';
         export { initDatabase } from './src/db/schema.ts';
@@ -190,6 +190,47 @@ test('traffic reset follows Beijing midnight and clamps short months', () => {
   assert.equal(reset('2027-02-27T16:00:00Z', 31), '2027-03-30T16:00:00.000Z')
 })
 
+test('reset hints distinguish exact times, monthly dates, estimates and expiry', () => {
+  const now = Date.parse('2028-02-12T16:30:00Z')
+  const detect = (header, ...names) => harness.detectReset(header, names.map(name => ({ name })), now)
+  const exact = Date.parse('2028-02-20T06:30:00Z')
+  assert.deepEqual(detect(`reset_at=${exact / 1000}`, '距离下次重置剩余：2 天'), { at: exact, estimated: false })
+  assert.deepEqual(detect(`traffic-reset-time=${exact}`), { at: exact, estimated: false })
+  assert.deepEqual(detect('reset=2028-02-20T06:30:00Z'), { at: exact, estimated: false })
+  assert.deepEqual(detect(null, '流量重置时间：2028年2月20日 14:30'), { at: exact, estimated: false })
+  assert.deepEqual(detect(null, '每月31日重置'), { at: Date.parse('2028-02-28T16:00:00Z'), estimated: false })
+  assert.deepEqual(detect(null, '距离下次重置剩余：2 天'), { at: Date.parse('2028-02-14T16:00:00Z'), estimated: true })
+  assert.equal(detect('expire=2000000000;reset=1', '套餐到期：2028-04-01', '剩余 5 天'), null)
+  assert.equal(detect('reset_day=32', '重置时间：2028-02-30', '重置日期：2028-01-01'), null)
+  assert.equal(detect('reset_day=1;reset_day=15'), null)
+  assert.equal(detect(null, '3天后重置', '5天后重置'), null)
+})
+
+test('automatic reset persists per source, respects manual override and clears on URL change', async () => {
+  const created = await source()
+  const path = `/sources/${created.id}`
+  const edit = async body => (await (await request(path, { method: 'PUT', body })).json()).source
+  const check = async () => (await (await refresh(created.id)).json()).source
+  const reset = Date.now() + 2 * 86400000
+  respond = async () => ({ ...upstream(), subscription_userinfo: `upload=1;download=2;total=100;reset_at=${reset}` })
+  const active = await check()
+  assert.ok(active.reset_auto)
+  assert.equal(active.detected_reset_at, reset)
+  assert.equal(active.traffic_reset_at, null)
+  respond = async () => ({ ...upstream(), subscription_userinfo: 'upload=2;download=98;total=100' })
+  const paused = await check()
+  assert.equal(paused.next_fetch_at, reset)
+  assert.equal((await listing()).sources[0].traffic_reset_at, reset)
+  const manual = await edit({ reset_auto: false, reset_day: 18 })
+  assert.equal(manual.next_fetch_at, harness.trafficResetAt(paused.last_attempt_at, 18))
+  assert.equal((await edit({ reset_auto: true })).next_fetch_at, reset)
+  const changed = await edit({ url: 'https://source-changed.example.test/list' })
+  assert.equal(changed.detected_reset_at, null)
+  assert.equal(changed.traffic_reset_at, null)
+  respond = async () => ({ text: 'invalid', subscription_userinfo: `upload=2;download=98;total=100;reset=${reset}` })
+  assert.equal((await check()).next_fetch_at, reset)
+})
+
 test('exhausted sources skip automatic and batch refresh until reset, with manual recovery', async () => {
   const created = await source()
   assert.equal(created.reset_day, 1)
@@ -228,7 +269,7 @@ test('exhausted sources skip automatic and batch refresh until reset, with manua
 })
 
 test('current migration retains durable subscription tables, and creation does not fetch', async () => {
-  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 21)
+  assert.equal(harness.sql.get('PRAGMA user_version').user_version, 22)
   const created = await source()
   assert.equal(created.refresh_interval_minutes, 60)
   assert.equal(created.proxy_count, 0)
@@ -386,6 +427,7 @@ test('validations reject invalid intervals, addresses, names, booleans and IDs b
   for (const patch of [
     { name: '' }, { name: 'x'.repeat(101) }, { note: 'x'.repeat(2001) },
     { url: 'file:///private' }, { url: 'https://u:p@source.example.test/' }, { url: 'https://source.example.test/#fragment' },
+    { reset_auto: 'false' },
     { reset_day: 0 }, { reset_day: 32 }, { reset_day: 1.5 }, { reset_day: '1' },
     { refresh_interval_minutes: 4 }, { refresh_interval_minutes: 10081 }, { refresh_interval_minutes: 5.5 },
     { refresh_interval_minutes: '60' }, { enabled: 'false' },

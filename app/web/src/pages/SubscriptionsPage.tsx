@@ -34,6 +34,7 @@ function SourceCard({ source, relayNode, now, busy, refreshing, onEdit, onRefres
   onRemove: () => void
 }) {
   const waiting = waitingForReset(source, now)
+  const detected = source.reset_auto && (source.detected_reset_at ?? 0) > now
   const usage = usageSummary(source.usage)
   const [browsing, setBrowsing] = useState(false)
   const expiry = formatExpiry(source.usage?.expires_at, now)
@@ -59,6 +60,11 @@ function SourceCard({ source, relayNode, now, busy, refreshing, onEdit, onRefres
         {usage.ratio !== null && <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line/10" role="progressbar" aria-label="流量使用比例" aria-valuenow={Math.round(usage.ratio * 100)} aria-valuemin={0} aria-valuemax={100}><div className={`h-full rounded-full ${usage.exhausted ? 'bg-danger' : 'bg-brand-500/75'}`} style={{ width: `${usage.ratio * 100}%` }} /></div>}
         <p className="mt-1.5 text-[10px] text-fg/45">总流量：{usage.total}{source.usage === null ? ' · 上游未提供用量信息' : ''}</p>
       </div>
+      <p className="mt-2 text-[11px] text-fg/60">
+        流量重置：{detected
+          ? <>{source.reset_estimated ? '预计' : '自动识别'} {formatTimestamp(source.detected_reset_at)}</>
+          : <>{source.reset_auto ? '未识别，按' : '手动设置为'}每月 {source.reset_day} 日 00:00（北京时间）</>}
+      </p>
       <dl className="mt-4 space-y-1.5 text-[11px]"><div className="flex justify-between gap-3"><dt className="shrink-0 text-fg/45">最近成功</dt><dd className="text-right text-fg/65">{formatTimestamp(source.last_success_at, '尚未成功拉取')}</dd></div><div className="flex justify-between gap-3"><dt className="shrink-0 text-fg/45">下次拉取</dt><dd className="text-right tabular-nums text-fg/65">{formatNextRefresh(source, now)}</dd></div><div className="flex justify-between gap-3"><dt className="shrink-0 text-fg/45">刷新间隔</dt><dd className="text-fg/65">每 {source.refresh_interval_minutes} 分钟</dd></div></dl>
       {source.last_error && <div className="mt-3 rounded-xl bg-danger/10 p-3 text-xs text-danger"><p className="font-medium">{progress ? '上次拉取失败，正在等待本次结果' : source.last_success_at === null ? '拉取失败，暂无可用缓存' : '拉取失败，继续使用上次成功的缓存'}</p><p className="mt-1 break-words leading-relaxed">{source.last_error}</p><p className="mt-1 opacity-70">最近尝试：{formatTimestamp(source.last_attempt_at)}</p></div>}
       {!!source.fetch_history?.length && <details className="mt-3 text-xs text-fg/65">

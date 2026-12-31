@@ -268,7 +268,8 @@ export function acceptSubscriptionRelay(body: Body, key: string | undefined): { 
       finishSubscriptionRefresh(row, now, attempts, { error: message, transient })
     } else {
       let outcome
-      const usage = parseSubscriptionUsage(typeof body.subscription_userinfo === 'string' ? body.subscription_userinfo : null)
+      const header = typeof body.subscription_userinfo === 'string' ? body.subscription_userinfo : null
+      const usage = parseSubscriptionUsage(header)
       try {
         const parsed = parseSubscription(content!)
         if (!parsed.proxies.length) throw new Error()
@@ -277,7 +278,7 @@ export function acceptSubscriptionRelay(body: Body, key: string | undefined): { 
         // Never echo untrusted probe content or native errors into history.
         outcome = { usage, error: '探针回传的订阅无法解析或没有可用节点，请检查上游订阅格式' }
       }
-      finishSubscriptionRefresh(row, now, attempts, outcome)
+      finishSubscriptionRefresh(row, now, attempts, outcome, header)
     }
     sql.run('DELETE FROM subscription_fetch_jobs WHERE id = ?', job.id)
     return true

@@ -114,7 +114,7 @@ async function cachedSource() {
 }
 
 test('current schema preserves direct fetching defaults and relay metadata without node secrets', async () => {
-  assert.equal(h.sql.get('PRAGMA user_version').user_version, 21)
+  assert.equal(h.sql.get('PRAGMA user_version').user_version, 22)
   const direct = await source({ fetch_agent_id: null })
   assert.equal(direct.fetch_agent_id, null)
   assert.equal(direct.fetch_agent_name, null)
@@ -154,6 +154,16 @@ test('source selection validates push node authorization while preserving accoun
   assert.equal((await request(`/sources/${created.id}/refresh`, { method: 'POST', auth: otherToken })).status, 404)
   assert.equal((await request(`/sources/${created.id}`, { method: 'PUT', auth: otherToken, body: { fetch_agent_id: otherNode.id } })).status, 404)
   assert.equal(jobs().length, 0)
+})
+
+test('relay detects a traffic reset from a parsed node label', async () => {
+  const created = await source()
+  await refresh(created.id)
+  await result(await poll(), { content_base64: encoded('距离下次重置剩余：5 天'), subscription_userinfo: 'upload=10;download=90;total=100' })
+  const stored = row(created.id)
+  assert.equal(stored.reset_estimated, 1)
+  assert.equal(stored.next_fetch_at, stored.detected_reset_at)
+  assert.ok(stored.next_fetch_at > Date.now() + 3 * 86400000)
 })
 
 test('exhausted relay waits for the reset before queueing another job', async () => {

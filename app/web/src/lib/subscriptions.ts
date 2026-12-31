@@ -23,6 +23,9 @@ export type SubscriptionSource = {
   enabled: boolean
   refresh_interval_minutes: number
   reset_day: number
+  reset_auto: boolean
+  detected_reset_at: number | null
+  reset_estimated: boolean
   traffic_reset_at: number | null
   last_attempt_at: number | null
   last_success_at: number | null
@@ -104,7 +107,7 @@ export type SubscriptionRelayNode = {
   relay_transport?: 'wss' | 'https-poll' | null
   relay_connected?: boolean
 }
-export type SourceInput = Pick<SubscriptionSource, 'name' | 'url' | 'website' | 'note' | 'enabled' | 'refresh_interval_minutes' | 'reset_day' | 'fetch_agent_id'>
+export type SourceInput = Pick<SubscriptionSource, 'name' | 'url' | 'website' | 'note' | 'enabled' | 'refresh_interval_minutes' | 'reset_day' | 'reset_auto' | 'fetch_agent_id'>
 export type ProfileInput = Pick<SubscriptionProfile, 'name' | 'note' | 'source_ids' | 'rules' | 'enabled'>
 export type SubscriptionFormat = 'clash' | 'links' | 'base64'
 export type SourceNamePosition = 'prepend' | 'append' | 'none'
@@ -256,7 +259,7 @@ export function canApplyImportedRules(output: RuleImportResult): boolean {
 }
 
 export function sourceInput(source: SubscriptionSource): SourceInput {
-  return { name: source.name, url: source.url, website: source.website ?? '', note: source.note, enabled: source.enabled, reset_day: source.reset_day ?? 1, refresh_interval_minutes: source.refresh_interval_minutes, fetch_agent_id: source.fetch_agent_id ?? null }
+  return { name: source.name, url: source.url, website: source.website ?? '', note: source.note, enabled: source.enabled, reset_day: source.reset_day ?? 1, reset_auto: source.reset_auto ?? true, refresh_interval_minutes: source.refresh_interval_minutes, fetch_agent_id: source.fetch_agent_id ?? null }
 }
 
 export function sourceFetchMethod(source: SubscriptionSource): string {

@@ -1,24 +1,11 @@
 import { sql } from './db.js'
+import { detectReset, pauseUntil, type ResetSettings } from './subscription-reset.js'
 import type { ParsedSubscription, SubscriptionFetchRecord, SubscriptionUsage } from './subscription-types.js'
 
-export type RefreshSource = {
+export type RefreshSource = ResetSettings & {
   id: number; user_id: number; enabled: number; revision: number; fetch_revision: number
   fetch_agent_id: number | null; refresh_interval_minutes: number; updated_at: number
   last_attempt_at: number | null; fetch_history_json: string
-  reset_day: number; exhausted_at: number | null
-}
-
-export function trafficResetAt(exhaustedAt: number | null, day: number): number | null {
-  if (exhaustedAt === null) return null
-  const offset = 8 * 3_600_000
-  const local = new Date(exhaustedAt + offset)
-  const year = local.getUTCFullYear()
-  function midnight(month: number) {
-    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
-    return Date.UTC(year, month, Math.min(day, lastDay)) - offset
-  }
-  const current = midnight(local.getUTCMonth())
-  return current > exhaustedAt ? current : midnight(local.getUTCMonth() + 1)
 }
 
 type Outcome = { parsed: ParsedSubscription; usage: SubscriptionUsage | null }
@@ -26,7 +13,7 @@ type Outcome = { parsed: ParsedSubscription; usage: SubscriptionUsage | null }
 
 // Both paths commit the cache, next run and bounded diagnostics in one guarded
 // update. Only pass public error messages, never upstream payloads or URLs.
-export function finishSubscriptionRefresh(row: RefreshSource, now: number, attempts: number | null, outcome: Outcome): void {
+export function finishSubscriptionRefresh(row: RefreshSource, now: number, attempts: number | null, outcome: Outcome, header: string | null = null): void {
   const finished = Math.max(now, row.updated_at + 1)
   const history = JSON.parse(row.fetch_history_json) as SubscriptionFetchRecord[]
   const transient = 'error' in outcome && outcome.transient === true
@@ -43,11 +30,16 @@ export function finishSubscriptionRefresh(row: RefreshSource, now: number, attem
   const exhausted = usage && usage.total !== null && usage.total > 0 && usage.upload !== null && usage.download !== null
     && usage.upload + usage.download >= usage.total
   const exhaustedAt = exhausted ? row.last_attempt_at ?? finished : 'error' in outcome ? row.exhausted_at : null
-  const reset = trafficResetAt(exhaustedAt, row.reset_day)
+  const detected = detectReset(header, 'parsed' in outcome ? outcome.parsed.proxies : [], finished)
+  const cached = row.detected_reset_at && row.detected_reset_at > finished
+    ? { at: row.detected_reset_at, estimated: Boolean(row.reset_estimated) } : null
+  const hint = detected?.estimated && cached && !cached.estimated ? cached : detected ?? cached
+  const detectedAt = hint?.at ?? (error && !exhausted ? row.detected_reset_at : null)
+  const reset = pauseUntil({ ...row, exhausted_at: exhaustedAt, detected_reset_at: detectedAt })
   const scheduled = reset && reset > finished ? reset : finished + minutes * 60_000
-  const metadata = [error, row.enabled ? scheduled : null, finished, JSON.stringify(history), exhaustedAt] as const
+  const metadata = [error, row.enabled ? scheduled : null, finished, JSON.stringify(history), exhaustedAt, detectedAt, Number(hint?.estimated ?? false)] as const
   const guard = [row.user_id, row.id, row.revision, row.fetch_revision, row.fetch_agent_id] as const
-  const columns = 'last_error = ?, next_fetch_at = ?, updated_at = ?, fetch_history_json = ?, exhausted_at = ?'
+  const columns = 'last_error = ?, next_fetch_at = ?, updated_at = ?, fetch_history_json = ?, exhausted_at = ?, detected_reset_at = ?, reset_estimated = ?'
   const where = 'user_id = ? AND id = ? AND revision = ? AND fetch_revision = ? AND fetch_agent_id IS ?'
   if ('error' in outcome) {
     sql.run(`UPDATE subscription_sources SET usage_json = COALESCE(?, usage_json), ${columns} WHERE ${where}`,

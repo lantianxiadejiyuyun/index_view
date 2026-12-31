@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { sql } from './db.js'
 import { fetchSubscription, TransientFetchError, validateSubscriptionUrl } from './subscription-fetch.js'
-import { finishSubscriptionRefresh, trafficResetAt, type RefreshSource } from './subscription-refresh.js'
+import { finishSubscriptionRefresh, type RefreshSource } from './subscription-refresh.js'
+import { pauseUntil } from './subscription-reset.js'
 import { buildSubscriptionOutput, normalizeSubscriptionRules, parseSubscription, parseSubscriptionUsage, subscriptionGroupNodes } from './subscription-codec.js'
 import { subscriptionUsageGroup } from './subscription-usage-group.js'
 import type { ProxyNode, SubscriptionOutput, SubscriptionProfile, SubscriptionRules, SubscriptionSource, SubscriptionUsage } from './subscription-types.js'
@@ -61,6 +62,11 @@ function enabled(value: unknown, fallback = true): boolean {
   if (typeof value !== 'boolean') throw new SubscriptionError('enabled 必须是布尔值')
   return value
 }
+function resetAuto(value: unknown, fallback: boolean): number {
+  if (value === undefined) return Number(fallback)
+  if (typeof value !== 'boolean') throw new SubscriptionError('自动识别流量重置时间必须是布尔值')
+  return Number(value)
+}
 function resetDay(value: unknown, fallback = 1): number {
   if (value === undefined) return fallback
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 31) {
@@ -100,7 +106,8 @@ function sourceView(row: SourceMetadataRow): SubscriptionSource {
   return {
     id: row.id, name: row.name, url: row.url, website: row.website, note: row.note, enabled: Boolean(row.enabled),
     refresh_interval_minutes: row.refresh_interval_minutes,
-    reset_day: row.reset_day, traffic_reset_at: trafficResetAt(row.exhausted_at, row.reset_day),
+    reset_day: row.reset_day, reset_auto: Boolean(row.reset_auto), traffic_reset_at: pauseUntil(row),
+    detected_reset_at: row.detected_reset_at, reset_estimated: Boolean(row.reset_estimated),
     last_attempt_at: row.last_attempt_at, last_success_at: row.last_success_at,
     next_fetch_at: row.next_fetch_at, last_error: row.last_error,
     fetch_history: JSON.parse(row.fetch_history_json) as SubscriptionSource['fetch_history'],
@@ -132,6 +139,7 @@ export function listSubscriptionSources(userId: number): SubscriptionSource[] {
   // List polling needs metadata only, not every source's potentially large node cache.
   return sql.all<SourceMetadataRow>(`SELECT id, user_id, name, url, website, note, enabled, refresh_interval_minutes,
     proxy_count, warnings_json, usage_json, last_attempt_at, last_success_at, next_fetch_at, reset_day, exhausted_at,
+    reset_auto, detected_reset_at, reset_estimated,
     last_error, fetch_history_json, created_at, updated_at, fetch_agent_id FROM subscription_sources WHERE user_id = ? ORDER BY id DESC`, userId).map(sourceView)
 }
 export function listSubscriptionProfiles(userId: number): SubscriptionProfile[] {
@@ -174,9 +182,10 @@ export function createSubscriptionSource(userId: number, body: Body): Subscripti
   const agentId = validateSubscriptionRelay(body.fetch_agent_id)
   const now = Date.now()
   const result = sql.run(`INSERT INTO subscription_sources
-    (user_id, name, url, website, note, enabled, refresh_interval_minutes, next_fetch_at, created_at, updated_at, fetch_agent_id, reset_day)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM subscription_sources WHERE user_id = ?) < 100`,
-    userId, name, url, websiteUrl(body.website), note, Number(active), minutes, active ? now : null, now, now, agentId, resetDay(body.reset_day), userId)
+    (user_id, name, url, website, note, enabled, refresh_interval_minutes, next_fetch_at, created_at, updated_at, fetch_agent_id, reset_day, reset_auto)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM subscription_sources WHERE user_id = ?) < 100`,
+    userId, name, url, websiteUrl(body.website), note, Number(active), minutes, active ? now : null, now, now, agentId,
+    resetDay(body.reset_day), resetAuto(body.reset_auto, body.reset_day === undefined), userId)
   if (!result.changes) throw new SubscriptionError('每个账号最多保存 100 个订阅源', 409)
   return sourceView(sourceRow(userId, result.lastInsertRowid))
 }
@@ -197,10 +206,12 @@ export function updateSubscriptionSource(userId: number, id: number, body: Body)
   const now = changedAt(row.updated_at)
   const day = resetDay(body.reset_day, row.reset_day)
   const exhaustedAt = urlChanged ? null : row.exhausted_at
-  const reset = trafficResetAt(exhaustedAt, day)
+  const automatic = resetAuto(body.reset_auto, Boolean(row.reset_auto))
+  const detectedAt = urlChanged ? null : row.detected_reset_at
+  const reset = pauseUntil({ ...row, reset_day: day, reset_auto: automatic, exhausted_at: exhaustedAt, detected_reset_at: detectedAt })
   let next = row.next_fetch_at ?? now
   if (reset && reset > now) next = reset
-  else if (urlChanged || agentId !== row.fetch_agent_id || !row.enabled || (reset && day !== row.reset_day)
+  else if (urlChanged || agentId !== row.fetch_agent_id || !row.enabled || (reset && (day !== row.reset_day || automatic !== row.reset_auto))
     || inflight.has(keyOf(userId, id)) || subscriptionRelayState(id, row.fetch_agent_id).status !== 'idle') next = now
   else if (minutes !== row.refresh_interval_minutes) next = now + minutes * 60_000
   // Configuration revision is independent of timestamps and refreshes, so even
@@ -208,8 +219,10 @@ export function updateSubscriptionSource(userId: number, id: number, body: Body)
   sql.tx(() => {
     sql.run(`UPDATE subscription_sources SET name = ?, url = ?, website = ?, note = ?, enabled = ?, fetch_agent_id = ?,
       refresh_interval_minutes = ?, next_fetch_at = ?, revision = revision + 1, updated_at = ?, reset_day = ?, exhausted_at = ?,
+      reset_auto = ?, detected_reset_at = ?, reset_estimated = ?,
       proxies_json = ?, proxy_count = ?, warnings_json = ?, usage_json = ?, last_success_at = ?, last_error = ?, last_attempt_at = ?, fetch_history_json = ?
       WHERE user_id = ? AND id = ?`, name, url, website, note, Number(active), agentId, minutes, active ? next : null, now, day, exhaustedAt,
+      automatic, detectedAt, urlChanged ? 0 : row.reset_estimated,
       urlChanged ? '[]' : row.proxies_json, urlChanged ? 0 : row.proxy_count, urlChanged ? '[]' : row.warnings_json,
       urlChanged ? null : row.usage_json, urlChanged ? null : row.last_success_at,
       urlChanged ? null : row.last_error, urlChanged ? null : row.last_attempt_at,
@@ -290,7 +303,7 @@ function canRefresh(row: SourceRow, options: RefreshOptions) {
   if (options.shouldContinue && !options.shouldContinue()) return false
   if (!options.enabledOnly && options.dueAt === undefined) return true
   if (!row.enabled) return false
-  const reset = trafficResetAt(row.exhausted_at, row.reset_day)
+  const reset = pauseUntil(row)
   if (reset && reset > (options.dueAt ?? Date.now())) return false
   return options.dueAt === undefined || (row.next_fetch_at !== null && row.next_fetch_at <= options.dueAt)
 }
@@ -316,11 +329,13 @@ function refreshOne(userId: number, id: number, options: RefreshOptions = {}): P
     const current = { ...row, last_attempt_at: now, fetch_revision: row.fetch_revision + 1 }
     let attempts = 1
     let usage: SubscriptionUsage | null = null
+    let header: string | null = null
     let outcome
     try {
       const fetched = await fetchSubscription(row.url, { onAttempt: count => { attempts = count } })
       if (options.shouldContinue && !options.shouldContinue()) return
-      usage = parseSubscriptionUsage(fetched.subscription_userinfo)
+      header = fetched.subscription_userinfo
+      usage = parseSubscriptionUsage(header)
       const parsed = parseSubscription(fetched.text)
       if (!parsed.proxies.length) throw new Error('订阅中没有可用节点')
       outcome = { parsed, usage }
@@ -329,7 +344,7 @@ function refreshOne(userId: number, id: number, options: RefreshOptions = {}): P
       const error = (err instanceof Error ? err.message : '拉取订阅失败').slice(0, 1000)
       outcome = { error, usage, transient: err instanceof TransientFetchError }
     }
-    finishSubscriptionRefresh(current, Date.now(), attempts, outcome)
+    finishSubscriptionRefresh(current, Date.now(), attempts, outcome, header)
   }).finally(() => { inflight.delete(key) })
   inflight.set(key, task)
   return task

@@ -30,6 +30,9 @@ export type SubscriptionSource = {
   enabled: boolean
   refresh_interval_minutes: number
   reset_day: number
+  reset_auto: boolean
+  detected_reset_at: number | null
+  reset_estimated: boolean
   traffic_reset_at: number | null
   last_attempt_at: number | null
   last_success_at: number | null

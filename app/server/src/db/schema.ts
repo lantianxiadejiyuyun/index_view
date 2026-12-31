@@ -490,6 +490,16 @@ const MIGRATIONS: Migration[] = [
         WHERE enabled = 1 AND exhausted_at IS NOT NULL;
     `,
   },
+  {
+    version: 22,
+    name: 'subscription-auto-reset',
+    up: `
+      ALTER TABLE subscription_sources ADD COLUMN reset_auto INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE subscription_sources ADD COLUMN detected_reset_at INTEGER;
+      ALTER TABLE subscription_sources ADD COLUMN reset_estimated INTEGER NOT NULL DEFAULT 0;
+      UPDATE subscription_sources SET reset_auto = 0 WHERE reset_day <> 1;
+    `,
+  },
 ]
 export const DEFAULT_SETTINGS: Record<string, string> = {
   site_title: '我的导航',

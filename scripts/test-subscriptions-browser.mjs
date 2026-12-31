@@ -55,7 +55,7 @@ const upstream = http.createServer((_req, res) => {
   pulls++
   if (upstreamFail) { res.writeHead(503); res.end('temporary test failure'); return }
   res.setHeader('Content-Type', 'application/yaml')
-  res.setHeader('subscription-userinfo', `upload=1073741824; download=${exhausted ? 99 * 2 ** 30 : 24 * 2 ** 30}; total=107374182400; expire=${Math.floor(Date.now() / 1000) + 172800}`)
+  res.setHeader('subscription-userinfo', `upload=1073741824; download=${exhausted ? 99 * 2 ** 30 : 24 * 2 ** 30}; total=107374182400; expire=${Math.floor(Date.now() / 1000) + 172800}; reset_day=8`)
   res.end('proxies:\n  - name: Tokyo test\n    type: ss\n    server: proxy.example.com\n    port: 443\n    cipher: aes-128-gcm\n    password: synthetic-password\n  - name: Tokyo duplicate\n    type: ss\n    server: proxy.example.com\n    port: 443\n    cipher: aes-128-gcm\n    password: synthetic-password\n')
 })
 await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
@@ -113,6 +113,10 @@ try {
   exhausted = true
   await source.getByRole('button', { name: '立即拉取', exact: true }).click()
   await source.getByText('流量耗尽 · 等待重置').waitFor()
+  assert.match(await source.innerText(), /流量重置：自动识别/)
+  const scheduled = harness.sql.get('SELECT next_fetch_at, detected_reset_at FROM subscription_sources')
+  assert.equal(scheduled.next_fetch_at, scheduled.detected_reset_at)
+  assert.equal(new Date(scheduled.next_fetch_at + 8 * 3600000).getUTCDate(), 8)
   assert.match(await source.innerText(), /恢复/)
   assert.equal(harness.sql.get('SELECT reset_day FROM subscription_sources').reset_day, 15)
   assert.ok(await page.getByRole('button', { name: '拉取全部启用源' }).isDisabled())
